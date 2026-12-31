@@ -103,14 +103,14 @@ No setup needed. Tables are created automatically via `Base.metadata.create_all(
 ## 6. Run the Server
 
 ```bash
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8001
 ```
 
 | Flag | Effect |
 |------|--------|
 | `--reload` | Auto-restarts on file changes |
 | `--host 0.0.0.0` | Accessible from iOS simulator on the same machine |
-| `--port 8000` | Matches `APIConfiguration.swift` dev base URL |
+| `--port 8001` | Matches `APIConfiguration.swift` dev base URL |
 
 ---
 
@@ -118,12 +118,12 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 ### Health check
 ```bash
-curl http://localhost:8000/health
+curl http://localhost:8001/health
 # Expected: {"status":"healthy"}
 ```
 
 ### Interactive API docs
-Open in browser: `http://localhost:8000/docs`
+Open in browser: `http://localhost:8001/docs`
 
 ### Test an authenticated endpoint
 
@@ -131,7 +131,7 @@ The dev server accepts a simple bearer token for testing (before Firebase JWT is
 
 ```bash
 curl -H "Authorization: Bearer test-user-123" \
-     http://localhost:8000/api/v1/dashboard
+     http://localhost:8001/api/v1/dashboard
 ```
 
 ---
@@ -140,11 +140,11 @@ curl -H "Authorization: Bearer test-user-123" \
 
 | Problem | Cause | Fix |
 |---------|-------|-----|
-| `Address already in use` on port 8000 | Another process using the port | `lsof -i :8000` then `kill <PID>`, or use `--port 8001` |
+| `Address already in use` on port 8001 | Another process using the port | `lsof -i :8001` then `kill <PID>`, or start Uvicorn on another port and point clients at it |
 | `ModuleNotFoundError: No module named 'fastapi'` | Virtual env not activated | Run `source venv/bin/activate` first |
 | `sqlalchemy.exc.OperationalError` (Postgres) | DB not running or wrong credentials | Start Postgres, verify `DATABASE_URL` in `.env` |
 | `401 Unauthorized` on all endpoints | Missing or malformed `Authorization` header | Include `Authorization: Bearer <token>` in every request |
-| iOS app can't reach server | Simulator uses `localhost` correctly; physical device needs your Mac's LAN IP | Change `APIEnvironment.development` base URL in `APIConfiguration.swift` to your Mac's IP (e.g. `http://192.168.1.x:8000`) |
+| iOS app can't reach server | Simulator uses `localhost` correctly; physical device needs your Mac's LAN IP | Change `APIEnvironment.development` base URL in `APIConfiguration.swift` to your Mac's IP (e.g. `http://192.168.1.x:8001`) |
 
 ---
 

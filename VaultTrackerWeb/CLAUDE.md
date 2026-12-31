@@ -129,7 +129,7 @@ Unauthenticated: `/login` and `/` (redirects based on auth state).
 `ApiClient` is at `src/lib/api-client.ts`. Base URL is read as:
 
 ```typescript
-process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_API_HOST ?? "http://localhost:8000";
+process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_API_HOST ?? "http://localhost:8001";
 ```
 
 Both env var names work; `NEXT_PUBLIC_API_URL` takes precedence.
@@ -188,7 +188,7 @@ Add/edit transaction UI lives in `src/components/transactions/transaction-form.t
 Copy `.env.local.example` → `.env.local`:
 
 ```
-NEXT_PUBLIC_API_URL=http://localhost:8000
+NEXT_PUBLIC_API_URL=http://localhost:8001
 NEXT_PUBLIC_FIREBASE_API_KEY=...
 NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=...
 NEXT_PUBLIC_FIREBASE_PROJECT_ID=...

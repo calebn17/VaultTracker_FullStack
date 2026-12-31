@@ -6,7 +6,7 @@
 
 ## Context
 
-Backend 2.0 is fully deployed (Phases 1-4 complete): PostgreSQL on Neon, Firebase JWT verification, smart transaction endpoint, enriched responses, analytics, price service, caching, and period-aggregated net worth history. The iOS app still points at `localhost:8000` and does asset/account resolution client-side. This refactor updates the iOS app to use the production backend and consume all new Backend 2.0 capabilities.
+Backend 2.0 is fully deployed (Phases 1-4 complete): PostgreSQL on Neon, Firebase JWT verification, smart transaction endpoint, enriched responses, analytics, price service, caching, and period-aggregated net worth history. The iOS app still points at `localhost:8001` and does asset/account resolution client-side. This refactor updates the iOS app to use the production backend and consume all new Backend 2.0 capabilities.
 
 **iOS project root:** `/Users/calebngai/Desktop/iOS Development/VaultTracker/VaultTracker/VaultTracker/`
 

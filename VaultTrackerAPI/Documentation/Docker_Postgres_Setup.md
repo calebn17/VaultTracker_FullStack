@@ -41,5 +41,5 @@ docker exec vaulttracker-postgres psql -U vaulttracker -d vaulttracker -c "selec
 ./start.sh
 
 # Health check
-curl http://localhost:8000/health
+curl http://localhost:8001/health
 ```

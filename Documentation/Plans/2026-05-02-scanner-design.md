@@ -12,7 +12,7 @@ A Claude Code **skill** (`/scan`) orchestrates a pipeline of **Python scripts** 
 
 - **Python scripts**: file discovery, CSV parsing, data normalization, validation, API insertion, archiving
 - **Agent (Haiku)**: parses unstructured files (images, PDFs) via vision, presents preview, gets user confirmation
-- **Auth**: debug token against local API (`localhost:8000` with `DEBUG_AUTH_ENABLED=true`)
+- **Auth**: debug token against local API (`localhost:8001` with `DEBUG_AUTH_ENABLED=true`)
 - **Input**: default directory `VaultTrackerScanner/inbox/`, overridable via `/scan <path>`
 - **Output**: transactions inserted via `POST /api/v1/transactions/smart`, artifacts archived to `processed/`
 
@@ -100,7 +100,7 @@ A Claude Code **skill** (`/scan`) orchestrates a pipeline of **Python scripts** 
 
 - **Input**: validated payloads JSON file
 - **Behavior**:
-  - Calls `POST http://localhost:8000/api/v1/transactions/smart` for each payload
+  - Calls `POST http://localhost:8001/api/v1/transactions/smart` for each payload
   - Uses debug auth header: `Authorization: Bearer vaulttracker-debug-user`
   - Collects responses (inserted transaction IDs) or errors
 - **Output**: `{ "inserted": [{ "payload_index": N, "id": "...", "asset": "...", "account": "..." }], "failed": [{ "payload_index": N, "error": "..." }] }`

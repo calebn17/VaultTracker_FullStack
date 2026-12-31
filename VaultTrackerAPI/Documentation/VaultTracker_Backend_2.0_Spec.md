@@ -110,7 +110,9 @@ Router (HTTP) → Service (logic) → Model (ORM) → PostgreSQL
 Current:
 ```python
 SQLALCHEMY_DATABASE_URL = "sqlite:///./vaulttracker.db"
-engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
+engine = create_engine(
+    SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
+)
 ```
 
 New:
@@ -138,7 +140,10 @@ from firebase_admin import auth as firebase_auth, credentials
 cred = credentials.Certificate(settings.firebase_credentials_path)
 firebase_admin.initialize_app(cred)
 
-async def get_current_user(authorization: str = Header(...), db: Session = Depends(get_db)) -> User:
+
+async def get_current_user(
+    authorization: str = Header(...), db: Session = Depends(get_db)
+) -> User:
     token = authorization.replace("Bearer ", "")
 
     # Debug bypass (local dev only)
@@ -190,34 +195,42 @@ Consolidates logic currently in iOS `HomeViewModel.onSave` + `AddAssetFormViewMo
 
 ```python
 class TransactionService:
-    def smart_create(self, data: SmartTransactionCreate, user: User, db: Session) -> Transaction:
+    def smart_create(
+        self, data: SmartTransactionCreate, user: User, db: Session
+    ) -> Transaction:
         # 1. Resolve account
-        account = db.query(Account).filter(
-            Account.user_id == user.id,
-            Account.name == data.account_name
-        ).first()
+        account = (
+            db.query(Account)
+            .filter(Account.user_id == user.id, Account.name == data.account_name)
+            .first()
+        )
         if not account:
             account = Account(
                 id=str(uuid.uuid4()),
                 user_id=user.id,
                 name=data.account_name,
-                account_type=data.account_type
+                account_type=data.account_type,
             )
             db.add(account)
             db.flush()
 
         # 2. Resolve asset
         if data.category in ("crypto", "stocks", "retirement") and data.symbol:
-            asset = db.query(Asset).filter(
-                Asset.user_id == user.id,
-                Asset.symbol == data.symbol
-            ).first()
+            asset = (
+                db.query(Asset)
+                .filter(Asset.user_id == user.id, Asset.symbol == data.symbol)
+                .first()
+            )
         else:
-            asset = db.query(Asset).filter(
-                Asset.user_id == user.id,
-                Asset.name == data.asset_name,
-                Asset.category == data.category
-            ).first()
+            asset = (
+                db.query(Asset)
+                .filter(
+                    Asset.user_id == user.id,
+                    Asset.name == data.asset_name,
+                    Asset.category == data.category,
+                )
+                .first()
+            )
 
         if not asset:
             asset = Asset(
@@ -227,7 +240,7 @@ class TransactionService:
                 symbol=data.symbol,
                 category=data.category,
                 quantity=0.0,
-                current_value=0.0
+                current_value=0.0,
             )
             db.add(asset)
             db.flush()
@@ -241,7 +254,7 @@ class TransactionService:
             transaction_type=data.transaction_type,
             quantity=data.quantity,
             price_per_unit=data.price_per_unit,
-            date=data.date or datetime.utcnow()
+            date=data.date or datetime.utcnow(),
         )
         db.add(transaction)
 
@@ -262,14 +275,14 @@ class TransactionService:
 
 ```python
 class SmartTransactionCreate(BaseModel):
-    transaction_type: str          # "buy" or "sell"
-    category: str                  # "crypto", "stocks", "cash", "realEstate", "retirement"
-    asset_name: str                # "Bitcoin", "AAPL", "Savings Account"
-    symbol: str | None = None      # "BTC", "AAPL" — required for crypto/stocks/retirement
+    transaction_type: str  # "buy" or "sell"
+    category: str  # "crypto", "stocks", "cash", "realEstate", "retirement"
+    asset_name: str  # "Bitcoin", "AAPL", "Savings Account"
+    symbol: str | None = None  # "BTC", "AAPL" — required for crypto/stocks/retirement
     quantity: float
     price_per_unit: float
-    account_name: str              # "Coinbase", "Fidelity"
-    account_type: str              # "cryptoExchange", "brokerage", "bank"
+    account_name: str  # "Coinbase", "Fidelity"
+    account_type: str  # "cryptoExchange", "brokerage", "bank"
     date: datetime | None = None
 ```
 
@@ -284,17 +297,19 @@ class AssetSummary(BaseModel):
     symbol: str | None
     category: str
 
+
 class AccountSummary(BaseModel):
     id: str
     name: str
     account_type: str
+
 
 class EnrichedTransactionResponse(BaseModel):
     id: str
     transaction_type: str
     quantity: float
     price_per_unit: float
-    total_value: float              # computed: quantity * price_per_unit
+    total_value: float  # computed: quantity * price_per_unit
     date: datetime
     asset: AssetSummary
     account: AccountSummary
@@ -324,24 +339,31 @@ class AnalyticsService:
             value = sum(a.current_value for a in cat_assets)
             allocation[category] = {
                 "value": value,
-                "percentage": round((value / total * 100) if total > 0 else 0, 1)
+                "percentage": round((value / total * 100) if total > 0 else 0, 1),
             }
 
         # Category trends (from snapshots — simplified: overall net worth over time)
         # For per-category trends, would need per-category snapshots (future enhancement)
-        snapshots = db.query(NetWorthSnapshot)\
-            .filter(NetWorthSnapshot.user_id == user.id)\
-            .order_by(NetWorthSnapshot.date).all()
+        snapshots = (
+            db.query(NetWorthSnapshot)
+            .filter(NetWorthSnapshot.user_id == user.id)
+            .order_by(NetWorthSnapshot.date)
+            .all()
+        )
 
         # Performance (gain/loss from transaction history)
-        transactions = db.query(Transaction).filter(Transaction.user_id == user.id).all()
+        transactions = (
+            db.query(Transaction).filter(Transaction.user_id == user.id).all()
+        )
         total_invested = sum(
             t.quantity * t.price_per_unit
-            for t in transactions if t.transaction_type == "buy"
+            for t in transactions
+            if t.transaction_type == "buy"
         )
         total_sold = sum(
             t.quantity * t.price_per_unit
-            for t in transactions if t.transaction_type == "sell"
+            for t in transactions
+            if t.transaction_type == "sell"
         )
         cost_basis = total_invested - total_sold
         gain_loss = total - cost_basis
@@ -350,10 +372,12 @@ class AnalyticsService:
             "allocation": allocation,
             "performance": {
                 "totalGainLoss": round(gain_loss, 2),
-                "totalGainLossPercent": round((gain_loss / cost_basis * 100) if cost_basis > 0 else 0, 1),
+                "totalGainLossPercent": round(
+                    (gain_loss / cost_basis * 100) if cost_basis > 0 else 0, 1
+                ),
                 "costBasis": round(cost_basis, 2),
-                "currentValue": round(total, 2)
-            }
+                "currentValue": round(total, 2),
+            },
         }
 ```
 
@@ -364,8 +388,11 @@ class AnalyticsService:
 ```python
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
+
 @router.get("/", response_model=AnalyticsResponse)
-def get_analytics(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_analytics(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+):
     service = AnalyticsService()
     return service.get_analytics(user, db)
 ```
@@ -378,10 +405,17 @@ def get_analytics(user: User = Depends(get_current_user), db: Session = Depends(
 
 ```python
 @router.get("/history")
-def get_history(period: str = "daily", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    snapshots = db.query(NetWorthSnapshot)\
-        .filter(NetWorthSnapshot.user_id == user.id)\
-        .order_by(NetWorthSnapshot.date).all()
+def get_history(
+    period: str = "daily",
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    snapshots = (
+        db.query(NetWorthSnapshot)
+        .filter(NetWorthSnapshot.user_id == user.id)
+        .order_by(NetWorthSnapshot.date)
+        .all()
+    )
 
     if period == "daily":
         # Group by date (day), take last snapshot per day
@@ -389,7 +423,12 @@ def get_history(period: str = "daily", user: User = Depends(get_current_user), d
         for s in snapshots:
             day = s.date.date()
             grouped[day] = s  # last one wins
-        return {"snapshots": [{"date": k.isoformat(), "value": v.value} for k, v in sorted(grouped.items())]}
+        return {
+            "snapshots": [
+                {"date": k.isoformat(), "value": v.value}
+                for k, v in sorted(grouped.items())
+            ]
+        }
     elif period == "weekly":
         # Group by ISO week
         ...
@@ -398,7 +437,11 @@ def get_history(period: str = "daily", user: User = Depends(get_current_user), d
         ...
     else:
         # Return all (backward compatible)
-        return {"snapshots": [{"date": s.date.isoformat(), "value": s.value} for s in snapshots]}
+        return {
+            "snapshots": [
+                {"date": s.date.isoformat(), "value": s.value} for s in snapshots
+            ]
+        }
 ```
 
 ---
@@ -410,16 +453,25 @@ def get_history(period: str = "daily", user: User = Depends(get_current_user), d
 ```python
 import httpx
 
+
 class PriceService:
     COINGECKO_BASE = "https://api.coingecko.com/api/v3"
     ALPHA_VANTAGE_BASE = "https://www.alphavantage.co/query"
 
     # Common crypto symbol → CoinGecko ID mapping
     CRYPTO_MAP = {
-        "BTC": "bitcoin", "ETH": "ethereum", "SOL": "solana",
-        "ADA": "cardano", "DOT": "polkadot", "DOGE": "dogecoin",
-        "XRP": "ripple", "AVAX": "avalanche-2", "MATIC": "matic-network",
-        "LINK": "chainlink", "UNI": "uniswap", "ATOM": "cosmos",
+        "BTC": "bitcoin",
+        "ETH": "ethereum",
+        "SOL": "solana",
+        "ADA": "cardano",
+        "DOT": "polkadot",
+        "DOGE": "dogecoin",
+        "XRP": "ripple",
+        "AVAX": "avalanche-2",
+        "MATIC": "matic-network",
+        "LINK": "chainlink",
+        "UNI": "uniswap",
+        "ATOM": "cosmos",
         # Extend as needed
     }
 
@@ -430,7 +482,7 @@ class PriceService:
         async with httpx.AsyncClient() as client:
             resp = await client.get(
                 f"{self.COINGECKO_BASE}/simple/price",
-                params={"ids": coin_id, "vs_currencies": "usd"}
+                params={"ids": coin_id, "vs_currencies": "usd"},
             )
             data = resp.json()
             return data.get(coin_id, {}).get("usd")
@@ -442,8 +494,8 @@ class PriceService:
                 params={
                     "function": "GLOBAL_QUOTE",
                     "symbol": symbol,
-                    "apikey": settings.alpha_vantage_api_key
-                }
+                    "apikey": settings.alpha_vantage_api_key,
+                },
             )
             data = resp.json()
             quote = data.get("Global Quote", {})
@@ -451,10 +503,11 @@ class PriceService:
             return float(price_str) if price_str else None
 
     async def refresh_user_assets(self, user: User, db: Session) -> dict:
-        assets = db.query(Asset).filter(
-            Asset.user_id == user.id,
-            Asset.symbol.isnot(None)
-        ).all()
+        assets = (
+            db.query(Asset)
+            .filter(Asset.user_id == user.id, Asset.symbol.isnot(None))
+            .all()
+        )
 
         updated, skipped, errors = [], [], []
 
@@ -472,13 +525,15 @@ class PriceService:
                     old_value = asset.current_value
                     asset.current_value = asset.quantity * new_price
                     asset.last_updated = datetime.utcnow()
-                    updated.append({
-                        "asset_id": asset.id,
-                        "symbol": asset.symbol,
-                        "old_value": old_value,
-                        "new_value": asset.current_value,
-                        "price": new_price
-                    })
+                    updated.append(
+                        {
+                            "asset_id": asset.id,
+                            "symbol": asset.symbol,
+                            "old_value": old_value,
+                            "new_value": asset.current_value,
+                            "price": new_price,
+                        }
+                    )
             except Exception as e:
                 errors.append({"symbol": asset.symbol, "error": str(e)})
 
@@ -495,11 +550,15 @@ class PriceService:
 ```python
 router = APIRouter(prefix="/prices", tags=["prices"])
 
+
 @router.post("/refresh")
-async def refresh_prices(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def refresh_prices(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+):
     service = PriceService()
     result = await service.refresh_user_assets(user, db)
     return result
+
 
 @router.get("/{symbol}")
 async def get_price(symbol: str):
@@ -525,6 +584,7 @@ async def get_price(symbol: str):
 from cachetools import TTLCache
 from typing import Any
 
+
 class CacheService:
     """In-memory cache. Drop-in replaceable with Redis later."""
 
@@ -544,6 +604,7 @@ class CacheService:
         for k in keys:
             del self._cache[k]
 
+
 # Singleton
 cache = CacheService()
 ```
@@ -553,7 +614,9 @@ cache = CacheService()
 ```python
 # Example: dashboard router
 @router.get("/")
-def get_dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_dashboard(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+):
     cache_key = f"dashboard:{user.id}"
     cached = cache.get(cache_key)
     if cached:
@@ -630,7 +693,7 @@ def get_dashboard(user: User = Depends(get_current_user), db: Session = Depends(
 ## Verification
 
 1. Start backend locally with `DEBUG_AUTH_ENABLED=true`
-2. Open Swagger UI at `http://localhost:8000/docs`
+2. Open Swagger UI at `http://localhost:8001/docs`
 3. Test smart transaction: `POST /api/v1/transactions/smart` with new asset + account → verify both created
 4. Test enriched list: `GET /api/v1/transactions` → verify asset + account inline
 5. Test analytics: `GET /api/v1/analytics` → verify allocation + performance

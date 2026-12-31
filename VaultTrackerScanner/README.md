@@ -1,6 +1,6 @@
 # VaultTrackerScanner
 
-Personal, local tool to discover broker/CSV exports (and later images/PDFs), normalize them to `SmartTransactionCreate`-shaped payloads, and import via `POST /api/v1/transactions/smart` against a running VaultTracker API (typically `localhost:8000` with debug auth).
+Personal, local tool to discover broker/CSV exports (and later images/PDFs), normalize them to `SmartTransactionCreate`-shaped payloads, and import via `POST /api/v1/transactions/smart` against a running VaultTracker API (typically `localhost:8001` with debug auth).
 
 ## Layout
 
@@ -46,7 +46,7 @@ python3 -m venv .venv
 
 ## API expectations
 
-- Base URL: `http://localhost:8000` (override when the CLI exposes flags).
+- Base URL: `http://localhost:8001` (override when the CLI exposes flags).
 - Debug auth header: `Authorization: Bearer vaulttracker-debug-user` with `DEBUG_AUTH_ENABLED=true` on the API.
 
 See [`Documentation/Plans/2026-05-02-scanner-design.md`](../Documentation/Plans/2026-05-02-scanner-design.md) for the full pipeline design.

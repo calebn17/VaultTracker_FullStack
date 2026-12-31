@@ -16,9 +16,9 @@
 | Config | pydantic-settings (reads `.env`) |
 | Server | Uvicorn with `--reload` |
 
-Start command: `./start.sh` → runs `uvicorn app.main:app --reload --host 0.0.0.0 --port 8000`
+Start command: `./start.sh` → runs `uvicorn app.main:app --reload --host 0.0.0.0 --port 8001`
 
-Interactive docs at `http://localhost:8000/docs` (Swagger UI).
+Interactive docs at `http://localhost:8001/docs` (Swagger UI).
 
 ---
 

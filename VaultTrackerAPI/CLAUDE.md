@@ -39,8 +39,8 @@ DATABASE_URL=sqlite:///./vaulttracker.db
 
 | Launch method       | Backend target                                              |
 | ------------------- | ----------------------------------------------------------- |
-| Simulator (DEBUG)   | `localhost:8000`                                            |
-| Real device (DEBUG) | Set `API_HOST = 192.168.x.x:8000` in Xcode scheme env vars |
+| Simulator (DEBUG)   | `localhost:8001`                                            |
+| Real device (DEBUG) | Set `API_HOST = 192.168.x.x:8001` in Xcode scheme env vars |
 | Archive (RELEASE)   | `https://vaulttracker-api.onrender.com`                     |
 
 **Real device fix:** `localhost` on a physical iPhone means the phone itself, not your Mac. Set `API_HOST` to your Mac's LAN IP in the Xcode scheme (System Settings → Wi-Fi → Details; both devices must be on the same Wi-Fi).
@@ -61,8 +61,8 @@ python3.10 -m venv venv
 ./venv/bin/pip install -r requirements.txt
 
 # Dev server
-./venv/bin/uvicorn app.main:app --reload
-open http://localhost:8000/docs
+./venv/bin/uvicorn app.main:app --reload --port 8001
+open http://localhost:8001/docs
 
 # Tests (always use venv interpreter)
 ./venv/bin/python -m pytest tests/ -v

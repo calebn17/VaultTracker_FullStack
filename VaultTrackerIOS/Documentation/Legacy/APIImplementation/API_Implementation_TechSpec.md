@@ -65,7 +65,7 @@ Defines three deployment environments with their respective base URLs:
 
 ```swift
 enum APIEnvironment {
-    case development   // http://localhost:8000
+    case development   // http://localhost:8001
     case staging       // TBD
     case production    // TBD
 }
@@ -112,7 +112,7 @@ Constructs full URL by combining `baseURL` with the endpoint path.
 **Example:**
 ```swift
 let url = APIConfiguration.url(for: APIConfiguration.Endpoints.dashboard)
-// Returns: "http://localhost:8000/api/v1/dashboard"
+// Returns: "http://localhost:8001/api/v1/dashboard"
 ```
 
 ---

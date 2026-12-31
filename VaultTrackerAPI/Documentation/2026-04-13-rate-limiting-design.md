@@ -41,7 +41,7 @@ An attacker who forges a JWT to get a different rate-limit bucket will still be 
 Add 3 settings to `Settings`:
 ```python
 rate_limit_read: str = "60/minute"
-rate_limit_write: str = "30/minute"  
+rate_limit_write: str = "30/minute"
 rate_limit_external: str = "10/minute"
 ```
 

@@ -636,7 +636,7 @@ def get_dashboard(user: User = Depends(get_current_user), db: Session = Depends(
 ## Verification
 
 1. Start backend locally with `DEBUG_AUTH_ENABLED=true`
-2. Open Swagger UI at `http://localhost:8000/docs`
+2. Open Swagger UI at `http://localhost:8001/docs`
 3. Test smart transaction: `POST /api/v1/transactions/smart` with new asset + account → verify both created
 4. Test enriched list: `GET /api/v1/transactions` → verify asset + account inline
 5. Test analytics: `GET /api/v1/analytics` → verify allocation + performance

@@ -8,7 +8,7 @@ import { useAuth } from "@/contexts/auth-context";
 
 function apiBaseUrl() {
   const u =
-    process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_API_HOST ?? "http://localhost:8000";
+    process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_API_HOST ?? "http://localhost:8001";
   return u.replace(/\/$/, "");
 }
 

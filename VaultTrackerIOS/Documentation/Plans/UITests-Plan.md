@@ -484,7 +484,7 @@ test_givenProfileTab_whenSignOutTapped_thenLoginScreenReturns
 
 1. Build the UI test target (Cmd+U) — confirm 0 compile errors.
 2. Run `LoginUITests` — passes without a live backend (debug bypass is local).
-3. Run `HomeTabUITests` — requires local backend at `localhost:8000` with `DEBUG_AUTH_ENABLED=true`.
+3. Run `HomeTabUITests` — requires local backend at `localhost:8001` with `DEBUG_AUTH_ENABLED=true`.
 4. Run `AnalyticsTabUITests` — same backend requirement.
 5. Run `AddAssetModalUITests` — modal form tests are local-only; the `save` test requires backend.
 6. Grep for `sleep(` in new test files — expect zero results.

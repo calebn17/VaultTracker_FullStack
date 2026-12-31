@@ -22,7 +22,7 @@ function jsonResponse(data: unknown, status = 200, statusText = "OK") {
 }
 
 describe("ApiClient", () => {
-  const baseUrl = "http://localhost:8000";
+  const baseUrl = "http://localhost:8001";
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -49,7 +49,7 @@ describe("ApiClient", () => {
     });
     expect(getToken).toHaveBeenCalledWith(false);
     expect(fetchMock).toHaveBeenCalledWith(
-      "http://localhost:8000/api/v1/foo",
+      "http://localhost:8001/api/v1/foo",
       expect.objectContaining({
         headers: expect.objectContaining({
           Authorization: "Bearer tok",
