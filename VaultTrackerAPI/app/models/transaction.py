@@ -34,7 +34,11 @@ class Transaction(Base):
     )  # manual, estimate, import, adjustment
     import_id = Column(
         String,
-        ForeignKey("account_imports.id", ondelete="SET NULL"),
+        ForeignKey(
+            "account_imports.id",
+            ondelete="SET NULL",
+            name="transactions_import_id_fkey",
+        ),
         nullable=True,
     )
     external_id = Column(String, nullable=True)

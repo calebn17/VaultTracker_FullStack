@@ -22,7 +22,9 @@ def apply_migrations(engine: Engine) -> None:
             "transactions",
             {
                 "source": "VARCHAR NOT NULL DEFAULT 'manual'",
-                "import_id": "VARCHAR",
+                "import_id": (
+                    "VARCHAR REFERENCES account_imports(id) ON DELETE SET NULL"
+                ),
                 "external_id": "VARCHAR",
             },
         )
@@ -48,7 +50,7 @@ def apply_migrations(engine: Engine) -> None:
             "assets",
             {
                 "last_price": "FLOAT",
-                "last_price_at": _timestamptz_ddl(engine),
+                "last_price_at": last_price_at_ddl(engine),
             },
         )
 
@@ -74,10 +76,6 @@ def last_price_at_ddl(engine: Engine) -> str:
     return "TIMESTAMP"
 
 
-def _timestamptz_ddl(engine: Engine) -> str:
-    return last_price_at_ddl(engine)
-
-
 def _ensure_import_id_fk(engine: Engine) -> None:
     if engine.dialect.name != "postgresql":
         return
@@ -89,7 +87,7 @@ def _ensure_import_id_fk(engine: Engine) -> None:
         conn.execute(
             text(
                 "ALTER TABLE transactions "
-                "ADD CONSTRAINT fk_transactions_import_id "
+                "ADD CONSTRAINT transactions_import_id_fkey "
                 "FOREIGN KEY (import_id) REFERENCES account_imports (id) "
                 "ON DELETE SET NULL"
             )

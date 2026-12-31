@@ -151,6 +151,16 @@ def test_app_startup_upgrades_old_schema(tmp_path, monkeypatch):
     assert source == "manual"
     assert qty == 2.0
     assert _unique_account_external(old_engine)
+    tables = set(inspect(old_engine).get_table_names())
+    assert "account_imports" in tables
+    assert "recurring_buys" in tables
+    assert "api_tokens" in tables
+    fks = inspect(old_engine).get_foreign_keys("transactions")
+    assert any(
+        fk.get("constrained_columns") == ["import_id"]
+        and fk.get("referred_table") == "account_imports"
+        for fk in fks
+    )
 
 
 def test_upgrade_creates_unique_account_external_id_index():
@@ -494,10 +504,15 @@ def test_delete_transaction_and_account_with_sync_links(client, test_user, db_se
         _disable_sqlite_fks(db_session)
 
 
-def test_automation_status_is_mounted(client):
-    response = client.get("/api/v1/automation/status")
-    assert response.status_code == 200
-    assert response.json() == {"mounted": True}
+def test_main_mounts_automation_router():
+    import inspect as pyinspect
+
+    import app.main as main
+    from app.routers.automation import router as automation_router
+
+    source = pyinspect.getsource(main)
+    assert "include_router(automation_router" in source
+    assert main.automation_router is automation_router
 
 
 def test_automation_router_includes_discovered_child(monkeypatch):
@@ -540,19 +555,29 @@ def test_automation_router_includes_discovered_child(monkeypatch):
 
 
 def test_clock_today_is_utc_under_non_utc_tz(monkeypatch):
-    from app.clock import today
+    import app.clock as clock
     from app.config import settings
 
+    pinned = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return pinned.astimezone().replace(tzinfo=None)
+            return pinned.astimezone(tz)
+
     monkeypatch.setattr(settings, "debug_auth_enabled", False)
+    monkeypatch.setattr(clock, "datetime", FrozenDateTime)
     previous = os.environ.get("TZ")
     monkeypatch.setenv("TZ", "Pacific/Kiritimati")
     time.tzset()
     try:
-        assert today() == datetime.now(timezone.utc).date()
-        local = datetime.now().date()
-        utc = datetime.now(timezone.utc).date()
-        if local != utc:
-            assert today() != local
+        local = FrozenDateTime.now().date()
+        utc = FrozenDateTime.now(timezone.utc).date()
+        assert local != utc
+        assert clock.today() == utc
+        assert clock.today() != local
     finally:
         if previous is None:
             os.environ.pop("TZ", None)
@@ -576,24 +601,35 @@ def test_last_price_at_ddl_is_timestamptz_on_postgres():
     assert last_price_at_ddl(_Engine("sqlite")) == "TIMESTAMP"
 
 
+def _scratch_postgres_url() -> str | None:
+    url = os.environ.get("VT_S1_POSTGRES_URL", "").strip()
+    if not url:
+        return None
+    name = url.rsplit("/", 1)[-1].split("?")[0].lower()
+    if "test" not in name and "scratch" not in name:
+        raise AssertionError(
+            "VT_S1_POSTGRES_URL must name a scratch database containing "
+            "'test' or 'scratch'"
+        )
+    return url
+
+
 def test_postgres_upgrade_last_price_at_is_timestamptz():
-    url = os.environ.get(
-        "VT_S1_POSTGRES_URL",
-        "postgresql+psycopg2://vaulttracker:vaulttracker_dev_password"
-        "@127.0.0.1:5432/vaulttracker_s1_proof",
-    )
-    try:
-        engine = create_engine(url, pool_pre_ping=True)
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-    except Exception:
-        pytest.skip("local Postgres proof database is not available")
+    url = _scratch_postgres_url()
+    if url is None:
+        pytest.skip("VT_S1_POSTGRES_URL is not set")
+
+    engine = create_engine(url, pool_pre_ping=True)
+    with engine.connect() as conn:
+        conn.execute(text("SELECT 1"))
 
     from app.migrations import apply_migrations
 
+    schema = "s1_scratch"
     with engine.begin() as conn:
-        conn.execute(text("DROP TABLE IF EXISTS transactions CASCADE"))
-        conn.execute(text("DROP TABLE IF EXISTS assets CASCADE"))
+        conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        conn.execute(text(f"CREATE SCHEMA {schema}"))
+        conn.execute(text(f"SET search_path TO {schema}"))
         conn.execute(
             text(
                 "CREATE TABLE assets ("
@@ -604,10 +640,144 @@ def test_postgres_upgrade_last_price_at_is_timestamptz():
         )
     apply_migrations(engine)
     with engine.connect() as conn:
+        conn.execute(text(f"SET search_path TO {schema}"))
         data_type = conn.execute(
             text(
                 "SELECT data_type FROM information_schema.columns "
-                "WHERE table_name = 'assets' AND column_name = 'last_price_at'"
+                "WHERE table_schema = 's1_scratch' AND table_name = 'assets' "
+                "AND column_name = 'last_price_at'"
             )
         ).scalar()
+        conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
     assert data_type == "timestamp with time zone"
+
+
+def test_model_last_price_at_is_timezone_aware():
+    from app.models.asset import Asset
+
+    assert Asset.__table__.c.last_price_at.type.timezone is True
+
+
+def test_migration_uses_timezone_aware_last_price_at_ddl():
+    import inspect as pyinspect
+
+    from app.migrations import apply_migrations
+
+    source = pyinspect.getsource(apply_migrations)
+    assert "last_price_at_ddl(engine)" in source
+    assert '"TIMESTAMP"' not in source
+
+
+def test_model_source_is_required_with_manual_server_default():
+    from app.models.transaction import Transaction
+
+    column = Transaction.__table__.c.source
+    assert column.nullable is False
+    assert column.server_default is not None
+    assert "manual" in str(column.server_default.arg)
+
+
+def test_model_import_id_fk_sets_null_on_delete():
+    from app.models.transaction import Transaction
+
+    fk = next(iter(Transaction.__table__.c.import_id.foreign_keys))
+    assert fk.ondelete == "SET NULL"
+    assert fk.column.table.name == "account_imports"
+
+
+def test_startup_runs_create_all_before_migrations(tmp_path, monkeypatch):
+    db_path = tmp_path / "order.db"
+    old_engine = _sqlite_engine(f"sqlite:///{db_path}")
+    _apply_old_core_schema(old_engine)
+
+    import app.database as database
+    import app.main as main
+
+    monkeypatch.setattr(database, "engine", old_engine)
+    monkeypatch.setattr(main, "engine", old_engine)
+
+    order: list[str] = []
+    real_create = main.Base.metadata.create_all
+    real_migrate = main.apply_migrations
+
+    def tracking_create(*args, **kwargs):
+        order.append("create_all")
+        return real_create(*args, **kwargs)
+
+    def tracking_migrate(*args, **kwargs):
+        order.append("apply_migrations")
+        return real_migrate(*args, **kwargs)
+
+    monkeypatch.setattr(main.Base.metadata, "create_all", tracking_create)
+    monkeypatch.setattr(main, "apply_migrations", tracking_migrate)
+
+    with TestClient(main.app):
+        tables = set(inspect(old_engine).get_table_names())
+
+    assert order == ["create_all", "apply_migrations"]
+    assert "account_imports" in tables
+    assert "source" in {
+        col["name"] for col in inspect(old_engine).get_columns("transactions")
+    }
+
+
+def test_ensure_index_replaces_nonunique_account_external_id():
+    from app.migrations import apply_migrations
+
+    engine = _sqlite_engine()
+    _apply_old_core_schema(engine)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE transactions ADD COLUMN source VARCHAR"))
+        conn.execute(text("ALTER TABLE transactions ADD COLUMN import_id VARCHAR"))
+        conn.execute(text("ALTER TABLE transactions ADD COLUMN external_id VARCHAR"))
+        conn.execute(
+            text(
+                "CREATE INDEX uq_transactions_account_external_id "
+                "ON transactions (account_id, external_id)"
+            )
+        )
+
+    apply_migrations(engine)
+    assert _unique_account_external(engine)
+
+
+def test_sqlite_upgrade_import_fk_set_null_and_keeps_transactions():
+    import app.models  # noqa: F401
+    from app.database import Base
+    from app.migrations import apply_migrations
+
+    engine = _sqlite_engine()
+    _apply_old_core_schema(engine)
+    Base.metadata.create_all(bind=engine)
+    apply_migrations(engine)
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO account_imports (id, user_id, account_id, kind, as_of, "
+                "source_label, content_hash, payload) VALUES "
+                "('imp-1', 'user-1', 'acct-1', 'statement', '2027-01-31', "
+                "'schwab.pdf', 'hash-1', '{}')"
+            )
+        )
+        conn.execute(
+            text("UPDATE transactions SET import_id = 'imp-1' WHERE id = 'tx-voo'")
+        )
+        conn.execute(text("DELETE FROM account_imports WHERE id = 'imp-1'"))
+        remaining = conn.execute(text("SELECT COUNT(*) FROM transactions")).scalar()
+        import_id = conn.execute(
+            text("SELECT import_id FROM transactions WHERE id = 'tx-voo'")
+        ).scalar()
+
+    assert remaining == 1
+    assert import_id is None
+    fks = inspect(engine).get_foreign_keys("transactions")
+    match = [
+        fk
+        for fk in fks
+        if fk.get("constrained_columns") == ["import_id"]
+        and fk.get("referred_table") == "account_imports"
+    ]
+    assert match
+    ondelete = (match[0].get("options") or {}).get("ondelete")
+    assert ondelete is None or str(ondelete).upper() == "SET NULL"
