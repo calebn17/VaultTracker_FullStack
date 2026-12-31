@@ -27,9 +27,16 @@ class Transaction(Base):
     price_per_unit = Column(Float, nullable=False)
     date = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     source = Column(
-        String, nullable=False, default="manual"
+        String,
+        nullable=False,
+        default="manual",
+        server_default="manual",
     )  # manual, estimate, import, adjustment
-    import_id = Column(String, ForeignKey("account_imports.id"), nullable=True)
+    import_id = Column(
+        String,
+        ForeignKey("account_imports.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     external_id = Column(String, nullable=True)
 
     user = relationship("User", back_populates="transactions")

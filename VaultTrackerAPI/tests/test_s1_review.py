@@ -1,0 +1,613 @@
+"""
+Follow-up S1 tests added after review cycle 1 of PR #33.
+
+These lock surviving mutations and schema defects without editing the
+red-baseline file `tests/test_migrations.py`.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from datetime import date, datetime, timezone
+
+import pytest
+from fastapi import APIRouter
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.pool import StaticPool
+
+_OLD_CORE_SQL = """
+CREATE TABLE users (
+	id VARCHAR NOT NULL,
+	firebase_id VARCHAR NOT NULL,
+	email VARCHAR,
+	created_at DATETIME,
+	PRIMARY KEY (id)
+);
+CREATE TABLE accounts (
+	id VARCHAR NOT NULL,
+	user_id VARCHAR NOT NULL,
+	name VARCHAR NOT NULL,
+	account_type VARCHAR NOT NULL,
+	created_at DATETIME,
+	PRIMARY KEY (id),
+	FOREIGN KEY(user_id) REFERENCES users (id)
+);
+CREATE TABLE assets (
+	id VARCHAR NOT NULL,
+	user_id VARCHAR NOT NULL,
+	name VARCHAR NOT NULL,
+	symbol VARCHAR,
+	category VARCHAR NOT NULL,
+	quantity FLOAT,
+	current_value FLOAT,
+	last_updated DATETIME,
+	PRIMARY KEY (id),
+	FOREIGN KEY(user_id) REFERENCES users (id)
+);
+CREATE TABLE transactions (
+	id VARCHAR NOT NULL,
+	user_id VARCHAR NOT NULL,
+	asset_id VARCHAR NOT NULL,
+	account_id VARCHAR NOT NULL,
+	transaction_type VARCHAR NOT NULL,
+	quantity FLOAT NOT NULL,
+	price_per_unit FLOAT NOT NULL,
+	date DATETIME,
+	PRIMARY KEY (id),
+	FOREIGN KEY(user_id) REFERENCES users (id),
+	FOREIGN KEY(asset_id) REFERENCES assets (id),
+	FOREIGN KEY(account_id) REFERENCES accounts (id)
+);
+"""
+
+
+def _sqlite_engine(url: str = "sqlite://"):
+    engine = create_engine(
+        url,
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    with engine.begin() as conn:
+        conn.execute(text("PRAGMA foreign_keys=ON"))
+    return engine
+
+
+def _apply_old_core_schema(engine) -> None:
+    with engine.begin() as conn:
+        for statement in _OLD_CORE_SQL.split(";"):
+            sql = statement.strip()
+            if sql:
+                conn.execute(text(sql))
+        conn.execute(
+            text("INSERT INTO users (id, firebase_id) VALUES ('user-1', 'firebase-1')")
+        )
+        conn.execute(
+            text(
+                "INSERT INTO accounts (id, user_id, name, account_type) "
+                "VALUES ('acct-1', 'user-1', 'Schwab', 'brokerage')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO assets (id, user_id, name, symbol, category, quantity, "
+                "current_value) VALUES "
+                "('asset-voo', 'user-1', 'Vanguard S&P 500 ETF', 'VOO', 'stocks', "
+                "2.0, 1010.0)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO transactions (id, user_id, asset_id, account_id, "
+                "transaction_type, quantity, price_per_unit) VALUES "
+                "('tx-voo', 'user-1', 'asset-voo', 'acct-1', 'buy', 2.0, 505.0)"
+            )
+        )
+
+
+def _unique_account_external(engine) -> bool:
+    inspector = inspect(engine)
+    for index in inspector.get_indexes("transactions"):
+        if tuple(index["column_names"]) == ("account_id", "external_id"):
+            return bool(index.get("unique"))
+    for constraint in inspector.get_unique_constraints("transactions"):
+        if tuple(constraint["column_names"]) == ("account_id", "external_id"):
+            return True
+    return False
+
+
+def test_app_startup_upgrades_old_schema(tmp_path, monkeypatch):
+    db_path = tmp_path / "old.db"
+    old_engine = _sqlite_engine(f"sqlite:///{db_path}")
+    _apply_old_core_schema(old_engine)
+
+    import app.database as database
+    import app.main as main
+
+    monkeypatch.setattr(database, "engine", old_engine)
+    monkeypatch.setattr(main, "engine", old_engine)
+
+    with TestClient(main.app):
+        tx_cols = {
+            col["name"]: col for col in inspect(old_engine).get_columns("transactions")
+        }
+        asset_cols = {col["name"] for col in inspect(old_engine).get_columns("assets")}
+        with old_engine.connect() as conn:
+            source = conn.execute(
+                text("SELECT source FROM transactions WHERE id = 'tx-voo'")
+            ).scalar()
+            qty = conn.execute(
+                text("SELECT quantity FROM assets WHERE id = 'asset-voo'")
+            ).scalar()
+
+    assert "source" in tx_cols
+    assert tx_cols["source"]["nullable"] is False
+    assert "import_id" in tx_cols
+    assert "external_id" in tx_cols
+    assert "last_price" in asset_cols
+    assert "last_price_at" in asset_cols
+    assert source == "manual"
+    assert qty == 2.0
+    assert _unique_account_external(old_engine)
+
+
+def test_upgrade_creates_unique_account_external_id_index():
+    import app.models  # noqa: F401
+    from app.database import Base
+    from app.migrations import apply_migrations
+
+    engine = _sqlite_engine()
+    _apply_old_core_schema(engine)
+    Base.metadata.create_all(bind=engine)
+    apply_migrations(engine)
+
+    assert _unique_account_external(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO transactions (id, user_id, asset_id, account_id, "
+                "transaction_type, quantity, price_per_unit, source, external_id) "
+                "VALUES ('tx-a', 'user-1', 'asset-voo', 'acct-1', 'buy', 1.0, "
+                "1.0, 'manual', 'ext-1')"
+            )
+        )
+        with pytest.raises(IntegrityError):
+            conn.execute(
+                text(
+                    "INSERT INTO transactions (id, user_id, asset_id, account_id, "
+                    "transaction_type, quantity, price_per_unit, source, "
+                    "external_id) VALUES ('tx-b', 'user-1', 'asset-voo', "
+                    "'acct-1', 'buy', 1.0, 1.0, 'manual', 'ext-1')"
+                )
+            )
+
+
+def test_source_defaults_to_manual_when_omitted(test_user, db_session):
+    from app.models.account import Account
+    from app.models.asset import Asset
+    from app.models.transaction import Transaction
+
+    account = Account(user_id=test_user.id, name="Bank", account_type="bank")
+    asset = Asset(
+        user_id=test_user.id,
+        name="Cash",
+        symbol=None,
+        category="cash",
+        quantity=1.0,
+        current_value=1.0,
+    )
+    db_session.add_all([account, asset])
+    db_session.commit()
+    db_session.refresh(account)
+    db_session.refresh(asset)
+
+    tx = Transaction(
+        user_id=test_user.id,
+        asset_id=asset.id,
+        account_id=account.id,
+        transaction_type="buy",
+        quantity=1.0,
+        price_per_unit=1.0,
+    )
+    db_session.add(tx)
+    db_session.commit()
+    db_session.refresh(tx)
+    assert tx.source == "manual"
+    assert Transaction.__table__.c.source.default.arg == "manual"
+
+
+def test_api_token_hash_is_unique(test_user, db_session):
+    from app.models.api_token import ApiToken
+
+    db_session.add(
+        ApiToken(
+            user_id=test_user.id,
+            name="one",
+            prefix="vtk_aaaa",
+            token_hash="same-hash",
+        )
+    )
+    db_session.commit()
+    db_session.add(
+        ApiToken(
+            user_id=test_user.id,
+            name="two",
+            prefix="vtk_bbbb",
+            token_hash="same-hash",
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_recurring_buy_kind_rejects_unknown_and_null(test_user, db_session):
+    from app.models.account import Account
+    from app.models.recurring_buy import RecurringBuy
+
+    account = Account(user_id=test_user.id, name="Schwab", account_type="brokerage")
+    db_session.add(account)
+    db_session.commit()
+    db_session.refresh(account)
+
+    db_session.add(
+        RecurringBuy(
+            user_id=test_user.id,
+            account_id=account.id,
+            kind="dividend",
+            asset_name="Cash",
+            symbol=None,
+            category="cash",
+            amount=500.0,
+            frequency="weekly",
+            start_date=date(2027, 1, 4),
+            status="active",
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    with pytest.raises(IntegrityError):
+        db_session.execute(
+            text(
+                "INSERT INTO recurring_buys (id, user_id, account_id, kind, "
+                "asset_name, category, amount, frequency, start_date, status) "
+                "VALUES ('rb-null', :uid, :aid, NULL, 'Cash', 'cash', 1.0, "
+                "'weekly', '2027-01-04', 'active')"
+            ),
+            {"uid": test_user.id, "aid": account.id},
+        )
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_migration_backfills_missing_schedule_kind():
+    from app.migrations import apply_migrations
+
+    engine = _sqlite_engine()
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE recurring_buys ("
+                "id VARCHAR NOT NULL PRIMARY KEY, "
+                "user_id VARCHAR NOT NULL, "
+                "account_id VARCHAR NOT NULL, "
+                "asset_name VARCHAR NOT NULL, "
+                "symbol VARCHAR, "
+                "category VARCHAR NOT NULL, "
+                "amount FLOAT NOT NULL, "
+                "frequency VARCHAR NOT NULL, "
+                "start_date DATE NOT NULL, "
+                "status VARCHAR NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO recurring_buys (id, user_id, account_id, asset_name, "
+                "symbol, category, amount, frequency, start_date, status) VALUES "
+                "('rb-1', 'user-1', 'acct-1', 'VOO', 'VOO', 'stocks', 500.0, "
+                "'weekly', '2027-01-04', 'active')"
+            )
+        )
+
+    apply_migrations(engine)
+    apply_migrations(engine)
+
+    with engine.connect() as conn:
+        kind = conn.execute(
+            text("SELECT kind FROM recurring_buys WHERE id = 'rb-1'")
+        ).scalar()
+    assert kind == "buy"
+
+
+def test_migration_does_not_overwrite_existing_schedule_kind():
+    from app.migrations import apply_migrations
+
+    engine = _sqlite_engine()
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE recurring_buys ("
+                "id VARCHAR NOT NULL PRIMARY KEY, "
+                "kind VARCHAR, "
+                "user_id VARCHAR NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO recurring_buys (id, kind, user_id) "
+                "VALUES ('rb-transfer', 'transfer', 'user-1')"
+            )
+        )
+
+    apply_migrations(engine)
+
+    with engine.connect() as conn:
+        kind = conn.execute(
+            text("SELECT kind FROM recurring_buys WHERE id = 'rb-transfer'")
+        ).scalar()
+    assert kind == "transfer"
+
+
+def _seed_linked_occurrence(db_session, user_id: str):
+    from app.models.account import Account
+    from app.models.account_import import AccountImport
+    from app.models.asset import Asset
+    from app.models.recurring_buy import RecurringBuy
+    from app.models.recurring_buy_occurrence import RecurringBuyOccurrence
+    from app.models.transaction import Transaction
+
+    account = Account(user_id=user_id, name="Schwab", account_type="brokerage")
+    asset = Asset(
+        user_id=user_id,
+        name="Vanguard S&P 500 ETF",
+        symbol="VOO",
+        category="stocks",
+        quantity=1.0,
+        current_value=500.0,
+    )
+    db_session.add_all([account, asset])
+    db_session.commit()
+    db_session.refresh(account)
+    db_session.refresh(asset)
+
+    imported = AccountImport(
+        user_id=user_id,
+        account_id=account.id,
+        kind="statement",
+        as_of=date(2027, 1, 31),
+        source_label="schwab.pdf",
+        content_hash="hash-1",
+        payload="{}",
+    )
+    db_session.add(imported)
+    db_session.commit()
+    db_session.refresh(imported)
+
+    tx = Transaction(
+        user_id=user_id,
+        asset_id=asset.id,
+        account_id=account.id,
+        transaction_type="buy",
+        quantity=1.0,
+        price_per_unit=500.0,
+        source="estimate",
+        import_id=imported.id,
+    )
+    db_session.add(tx)
+    db_session.commit()
+    db_session.refresh(tx)
+
+    buy = RecurringBuy(
+        user_id=user_id,
+        account_id=account.id,
+        kind="buy",
+        asset_name="Vanguard S&P 500 ETF",
+        symbol="VOO",
+        category="stocks",
+        amount=500.0,
+        frequency="weekly",
+        start_date=date(2027, 1, 4),
+        status="active",
+    )
+    db_session.add(buy)
+    db_session.commit()
+    db_session.refresh(buy)
+    db_session.add(
+        RecurringBuyOccurrence(
+            recurring_buy_id=buy.id,
+            scheduled_for=date(2027, 1, 4),
+            status="estimated",
+            quantity=1.0,
+            price=500.0,
+            transaction_id=tx.id,
+        )
+    )
+    db_session.commit()
+    return account, tx
+
+
+def _occurrence_count(db_session) -> int:
+    from app.models.recurring_buy_occurrence import RecurringBuyOccurrence
+
+    return db_session.query(RecurringBuyOccurrence).count()
+
+
+def _enable_sqlite_fks(db_session) -> None:
+    db_session.execute(text("PRAGMA foreign_keys=ON"))
+
+
+def _disable_sqlite_fks(db_session) -> None:
+    db_session.rollback()
+    db_session.execute(text("PRAGMA foreign_keys=OFF"))
+    db_session.commit()
+
+
+def test_user_delete_removes_occurrence_rows_directly(client, test_user, db_session):
+    _enable_sqlite_fks(db_session)
+    try:
+        _seed_linked_occurrence(db_session, test_user.id)
+        assert _occurrence_count(db_session) == 1
+
+        response = client.delete("/api/v1/users/me/data")
+        assert response.status_code == 204
+        db_session.expire_all()
+        assert _occurrence_count(db_session) == 0
+    finally:
+        _disable_sqlite_fks(db_session)
+
+
+def test_seed_clear_removes_occurrence_rows_directly(test_user, db_session):
+    from scripts.seed_demo_portfolio import clear_user_financial_data
+
+    _enable_sqlite_fks(db_session)
+    try:
+        _seed_linked_occurrence(db_session, test_user.id)
+        assert _occurrence_count(db_session) == 1
+
+        clear_user_financial_data(db_session, test_user.id)
+        db_session.expire_all()
+        assert _occurrence_count(db_session) == 0
+    finally:
+        _disable_sqlite_fks(db_session)
+
+
+def test_delete_transaction_and_account_with_sync_links(client, test_user, db_session):
+    from app.models.recurring_buy_occurrence import RecurringBuyOccurrence
+
+    _enable_sqlite_fks(db_session)
+    try:
+        account, tx = _seed_linked_occurrence(db_session, test_user.id)
+
+        deleted_tx = client.delete(f"/api/v1/transactions/{tx.id}")
+        assert deleted_tx.status_code == 204
+        db_session.expire_all()
+        leftover = db_session.query(RecurringBuyOccurrence).one()
+        assert leftover.transaction_id is None
+
+        deleted_account = client.delete(f"/api/v1/accounts/{account.id}")
+        assert deleted_account.status_code == 204
+    finally:
+        _disable_sqlite_fks(db_session)
+
+
+def test_automation_status_is_mounted(client):
+    response = client.get("/api/v1/automation/status")
+    assert response.status_code == 200
+    assert response.json() == {"mounted": True}
+
+
+def test_automation_router_includes_discovered_child(monkeypatch):
+    import importlib
+    import pkgutil
+
+    import app.routers.automation as automation
+
+    fake_module = type("FakeModule", (), {"router": APIRouter()})()
+
+    @fake_module.router.get("/s1-review-probe")
+    def _probe():
+        return {"ok": True}
+
+    real_import = importlib.import_module
+
+    def fake_iter_modules(_path):
+        yield pkgutil.ModuleInfo(None, "s1_review_probe", False)
+
+    def fake_import(name, package=None):
+        if name == "app.routers.automation.s1_review_probe":
+            return fake_module
+        return real_import(name, package)
+
+    monkeypatch.setattr(pkgutil, "iter_modules", fake_iter_modules)
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+
+    reloaded = importlib.reload(automation)
+    nested_paths = set()
+    for route in reloaded.router.routes:
+        nested_paths.add(getattr(route, "path", None))
+        nested = getattr(route, "original_router", None) or getattr(
+            route, "router", None
+        )
+        if nested is not None:
+            nested_paths.update(getattr(child, "path", None) for child in nested.routes)
+    assert "/s1-review-probe" in nested_paths
+    monkeypatch.undo()
+    importlib.reload(automation)
+
+
+def test_clock_today_is_utc_under_non_utc_tz(monkeypatch):
+    from app.clock import today
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "debug_auth_enabled", False)
+    previous = os.environ.get("TZ")
+    monkeypatch.setenv("TZ", "Pacific/Kiritimati")
+    time.tzset()
+    try:
+        assert today() == datetime.now(timezone.utc).date()
+        local = datetime.now().date()
+        utc = datetime.now(timezone.utc).date()
+        if local != utc:
+            assert today() != local
+    finally:
+        if previous is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous
+        time.tzset()
+
+
+def test_last_price_at_ddl_is_timestamptz_on_postgres():
+    from app.migrations import last_price_at_ddl
+
+    class _Dialect:
+        def __init__(self, name: str):
+            self.name = name
+
+    class _Engine:
+        def __init__(self, name: str):
+            self.dialect = _Dialect(name)
+
+    assert last_price_at_ddl(_Engine("postgresql")) == "TIMESTAMP WITH TIME ZONE"
+    assert last_price_at_ddl(_Engine("sqlite")) == "TIMESTAMP"
+
+
+def test_postgres_upgrade_last_price_at_is_timestamptz():
+    url = os.environ.get(
+        "VT_S1_POSTGRES_URL",
+        "postgresql+psycopg2://vaulttracker:vaulttracker_dev_password"
+        "@127.0.0.1:5432/vaulttracker_s1_proof",
+    )
+    try:
+        engine = create_engine(url, pool_pre_ping=True)
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception:
+        pytest.skip("local Postgres proof database is not available")
+
+    from app.migrations import apply_migrations
+
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE IF EXISTS transactions CASCADE"))
+        conn.execute(text("DROP TABLE IF EXISTS assets CASCADE"))
+        conn.execute(
+            text(
+                "CREATE TABLE assets ("
+                "id VARCHAR PRIMARY KEY, user_id VARCHAR NOT NULL, "
+                "name VARCHAR NOT NULL, symbol VARCHAR, category VARCHAR NOT NULL, "
+                "quantity FLOAT, current_value FLOAT, last_updated TIMESTAMP)"
+            )
+        )
+    apply_migrations(engine)
+    with engine.connect() as conn:
+        data_type = conn.execute(
+            text(
+                "SELECT data_type FROM information_schema.columns "
+                "WHERE table_name = 'assets' AND column_name = 'last_price_at'"
+            )
+        ).scalar()
+    assert data_type == "timestamp with time zone"

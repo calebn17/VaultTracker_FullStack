@@ -9,7 +9,15 @@ deleting an asset's last transaction deletes the asset.
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, Date, DateTime, Float, ForeignKey, String
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    String,
+)
 from sqlalchemy.orm import relationship
 
 from app.database import Base
@@ -17,6 +25,12 @@ from app.database import Base
 
 class RecurringBuy(Base):
     __tablename__ = "recurring_buys"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('transfer', 'buy')",
+            name="ck_recurring_buys_kind",
+        ),
+    )
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)

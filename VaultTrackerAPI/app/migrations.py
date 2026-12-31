@@ -21,7 +21,7 @@ def apply_migrations(engine: Engine) -> None:
             engine,
             "transactions",
             {
-                "source": "VARCHAR DEFAULT 'manual'",
+                "source": "VARCHAR NOT NULL DEFAULT 'manual'",
                 "import_id": "VARCHAR",
                 "external_id": "VARCHAR",
             },
@@ -40,6 +40,7 @@ def apply_migrations(engine: Engine) -> None:
             ("account_id", "external_id"),
             unique=True,
         )
+        _ensure_import_id_fk(engine)
 
     if "assets" in tables:
         _add_missing_columns(
@@ -47,7 +48,7 @@ def apply_migrations(engine: Engine) -> None:
             "assets",
             {
                 "last_price": "FLOAT",
-                "last_price_at": "TIMESTAMP",
+                "last_price_at": _timestamptz_ddl(engine),
             },
         )
 
@@ -64,6 +65,35 @@ def apply_migrations(engine: Engine) -> None:
                     "WHERE kind IS NULL OR kind = ''"
                 )
             )
+
+
+def last_price_at_ddl(engine: Engine) -> str:
+    """Postgres upgrades must match the model's timezone-aware DateTime."""
+    if engine.dialect.name == "postgresql":
+        return "TIMESTAMP WITH TIME ZONE"
+    return "TIMESTAMP"
+
+
+def _timestamptz_ddl(engine: Engine) -> str:
+    return last_price_at_ddl(engine)
+
+
+def _ensure_import_id_fk(engine: Engine) -> None:
+    if engine.dialect.name != "postgresql":
+        return
+    inspector = inspect(engine)
+    for fk in inspector.get_foreign_keys("transactions"):
+        if fk.get("constrained_columns") == ["import_id"]:
+            return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE transactions "
+                "ADD CONSTRAINT fk_transactions_import_id "
+                "FOREIGN KEY (import_id) REFERENCES account_imports (id) "
+                "ON DELETE SET NULL"
+            )
+        )
 
 
 def _add_missing_columns(engine: Engine, table: str, columns: dict[str, str]) -> None:
@@ -85,10 +115,15 @@ def _ensure_index(
 ) -> None:
     inspector = inspect(engine)
     for index in inspector.get_indexes(table):
-        if tuple(index["column_names"]) == columns:
-            return
-        if index.get("name") == name:
-            return
+        same_cols = tuple(index["column_names"]) == columns
+        same_name = index.get("name") == name
+        if not (same_cols or same_name):
+            continue
+        if unique and not index.get("unique"):
+            with engine.begin() as conn:
+                conn.execute(text(f"DROP INDEX IF EXISTS {index['name']}"))
+            break
+        return
     for constraint in inspector.get_unique_constraints(table):
         if tuple(constraint["column_names"]) == columns:
             return

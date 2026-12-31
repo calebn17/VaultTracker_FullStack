@@ -12,6 +12,13 @@ from fastapi import APIRouter
 
 router = APIRouter()
 
+
+@router.get("/automation/status", include_in_schema=False)
+def automation_status():
+    """Observable mount point before later slices add routes."""
+    return {"mounted": True}
+
+
 for _module_info in pkgutil.iter_modules(__path__):
     if _module_info.name.startswith("_"):
         continue

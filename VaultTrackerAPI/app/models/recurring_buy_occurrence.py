@@ -31,6 +31,10 @@ class RecurringBuyOccurrence(Base):
     )  # estimated, pending_price, superseded, skipped
     quantity = Column(Float, nullable=True)
     price = Column(Float, nullable=True)
-    transaction_id = Column(String, ForeignKey("transactions.id"), nullable=True)
+    transaction_id = Column(
+        String,
+        ForeignKey("transactions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     recurring_buy = relationship("RecurringBuy", back_populates="occurrences")
