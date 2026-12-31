@@ -34,6 +34,8 @@ class Asset(Base):
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
     )
+    last_price = Column(Float, nullable=True)
+    last_price_at = Column(DateTime(timezone=True), nullable=True)
 
     user = relationship("User", back_populates="assets")
     transactions = relationship(

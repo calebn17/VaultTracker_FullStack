@@ -18,6 +18,7 @@ from starlette.requests import Request
 import app.models  # noqa: F401 — register all ORM tables with Base.metadata
 from app.config import settings
 from app.database import Base, engine
+from app.migrations import apply_migrations
 from app.rate_limit import limiter, rate_limit_exceeded_handler
 from app.routers import (
     accounts_router,
@@ -31,12 +32,14 @@ from app.routers import (
     transactions_router,
     users_router,
 )
+from app.routers.automation import router as automation_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Create database tables on startup
+    # Create database tables on startup, then add any missing columns/indexes.
     Base.metadata.create_all(bind=engine)
+    apply_migrations(engine)
     yield
 
 
@@ -75,6 +78,7 @@ app.include_router(users_router, prefix="/api/v1")
 app.include_router(households_router, prefix="/api/v1")
 app.include_router(analytics_router, prefix="/api/v1")
 app.include_router(prices_router, prefix="/api/v1")
+app.include_router(automation_router, prefix="/api/v1")
 
 
 @app.get("/")

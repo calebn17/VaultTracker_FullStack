@@ -11,7 +11,6 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 
 from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 # Pre-S1 schema as created by SQLAlchemy on main before asset-sync columns.
@@ -102,7 +101,8 @@ CREATE TABLE household_networth_snapshots (
 	date DATETIME NOT NULL,
 	value FLOAT NOT NULL,
 	PRIMARY KEY (id),
-	CONSTRAINT uq_household_networth_snapshot_household_date UNIQUE (household_id, date),
+    CONSTRAINT uq_household_networth_snapshot_household_date
+        UNIQUE (household_id, date),
 	FOREIGN KEY(household_id) REFERENCES households (id) ON DELETE CASCADE
 );
 CREATE TABLE networth_snapshots (
@@ -188,7 +188,8 @@ def _seed_old_rows(engine) -> None:
                 "INSERT INTO transactions (id, user_id, asset_id, account_id, "
                 "transaction_type, quantity, price_per_unit, date) VALUES "
                 "('tx-voo', 'user-1', 'asset-voo', 'acct-1', 'buy', 2.0, 505.0, :now), "
-                "('tx-cash', 'user-1', 'asset-cash', 'acct-1', 'buy', 120.40, 1.0, :now)"
+                "('tx-cash', 'user-1', 'asset-cash', 'acct-1', 'buy', "
+                "120.40, 1.0, :now)"
             ),
             {"now": now},
         )
@@ -214,10 +215,9 @@ def _index_column_sets(engine, table: str) -> list[tuple[str, ...]]:
 
 
 def _upgrade(engine) -> None:
+    import app.models  # noqa: F401 — register new tables on Base.metadata
     from app.database import Base
     from app.migrations import apply_migrations
-
-    import app.models  # noqa: F401 — register new tables on Base.metadata
 
     Base.metadata.create_all(bind=engine)
     apply_migrations(engine)
@@ -302,10 +302,9 @@ def test_old_schema_upgrade_preserves_rows_and_sets_source_manual():
 
 
 def test_migration_twice_is_noop_and_fresh_database_gets_full_schema():
+    import app.models  # noqa: F401
     from app.database import Base
     from app.migrations import apply_migrations
-
-    import app.models  # noqa: F401
 
     fresh = _isolated_engine()
     Base.metadata.create_all(bind=fresh)
@@ -423,9 +422,7 @@ def _sync_table_counts(db_session, user_id: str) -> dict[str, int]:
 def test_user_data_deletion_empties_new_tables(client, test_user, db_session):
     from app.models.account import Account
 
-    account = Account(
-        user_id=test_user.id, name="Schwab", account_type="brokerage"
-    )
+    account = Account(user_id=test_user.id, name="Schwab", account_type="brokerage")
     db_session.add(account)
     db_session.commit()
     db_session.refresh(account)
@@ -452,9 +449,7 @@ def test_seed_clear_empties_new_tables(test_user, db_session):
     from app.models.account import Account
     from scripts.seed_demo_portfolio import clear_user_financial_data
 
-    account = Account(
-        user_id=test_user.id, name="Schwab", account_type="brokerage"
-    )
+    account = Account(user_id=test_user.id, name="Schwab", account_type="brokerage")
     db_session.add(account)
     db_session.commit()
     db_session.refresh(account)
@@ -474,9 +469,7 @@ def test_schedule_kind_supports_transfer_and_buy(test_user, db_session):
     from app.models.account import Account
     from app.models.recurring_buy import RecurringBuy
 
-    account = Account(
-        user_id=test_user.id, name="Robinhood", account_type="brokerage"
-    )
+    account = Account(user_id=test_user.id, name="Robinhood", account_type="brokerage")
     db_session.add(account)
     db_session.commit()
     db_session.refresh(account)
@@ -516,9 +509,7 @@ def test_schedule_kind_supports_transfer_and_buy(test_user, db_session):
     }
     assert kinds == {"transfer", "buy"}
     stored_transfer = (
-        db_session.query(RecurringBuy)
-        .filter(RecurringBuy.kind == "transfer")
-        .one()
+        db_session.query(RecurringBuy).filter(RecurringBuy.kind == "transfer").one()
     )
     assert stored_transfer.category == "cash"
     assert stored_transfer.symbol is None
@@ -531,9 +522,7 @@ def test_cash_is_a_reconcilable_brokerage_position(test_user, db_session):
     from app.models.asset import Asset
     from app.models.transaction import Transaction
 
-    account = Account(
-        user_id=test_user.id, name="Schwab", account_type="brokerage"
-    )
+    account = Account(user_id=test_user.id, name="Schwab", account_type="brokerage")
     cash = Asset(
         user_id=test_user.id,
         name="Cash",

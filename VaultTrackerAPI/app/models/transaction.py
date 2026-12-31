@@ -9,7 +9,7 @@ asset's quantity and current_value via `update_asset_from_transaction`.
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, String
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Index, String
 from sqlalchemy.orm import relationship
 
 from app.database import Base
@@ -26,7 +26,21 @@ class Transaction(Base):
     quantity = Column(Float, nullable=False)
     price_per_unit = Column(Float, nullable=False)
     date = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    source = Column(
+        String, nullable=False, default="manual"
+    )  # manual, estimate, import, adjustment
+    import_id = Column(String, ForeignKey("account_imports.id"), nullable=True)
+    external_id = Column(String, nullable=True)
 
     user = relationship("User", back_populates="transactions")
     asset = relationship("Asset", back_populates="transactions")
     account = relationship("Account", back_populates="transactions")
+
+    __table_args__ = (
+        Index(
+            "uq_transactions_account_external_id",
+            "account_id",
+            "external_id",
+            unique=True,
+        ),
+    )
