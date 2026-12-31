@@ -150,7 +150,7 @@ The dashboard router ([app/routers/dashboard.py](../app/routers/dashboard.py)) g
 | `DATABASE_URL`              | `sqlite:///./vaulttracker.db` | Use `postgresql://...` for Neon/Render      |
 | `DEBUG`                     | `false`                       | FastAPI debug flag                          |
 | `DEBUG_AUTH_ENABLED`        | `false`                       | Enables debug token bypass                  |
-| `ALLOWED_ORIGINS`           | localhost 3000/8000           | Comma-separated CORS origins                |
+| `ALLOWED_ORIGINS`           | localhost 3000/8001           | Comma-separated CORS origins                |
 | `FIREBASE_CREDENTIALS_PATH` | (empty)                       | Service account JSON; required for real JWT |
 | `ALPHA_VANTAGE_API_KEY`     | (empty)                       | Stock quotes (`/prices`, refresh)           |
 | `RATE_LIMIT_READ`           | `60/minute`                   | SlowAPI read tier                           |

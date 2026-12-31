@@ -11,7 +11,7 @@ import Foundation
 ///
 /// The `development` environment reads `API_HOST` from the Xcode scheme's environment
 /// variables so physical-device builds can point at the Mac's LAN IP without touching
-/// source code. Simulator builds fall back to `localhost:8000` automatically.
+/// source code. Simulator builds fall back to `localhost:8001` automatically.
 
 /// Defines the available API environments
 enum APIEnvironment {
@@ -25,12 +25,12 @@ enum APIEnvironment {
             // Reads API_HOST from the Xcode scheme's environment variables so you
             // can switch between localhost (Simulator) and your Mac's LAN IP
             // (physical device) without touching source code.
-            // Set API_HOST = 192.168.x.x:8000 in Edit Scheme → Run → Environment Variables.
-            let host = ProcessInfo.processInfo.environment["API_HOST"] ?? "localhost:8000"
+            // Set API_HOST = 192.168.x.x:8001 in Edit Scheme → Run → Environment Variables.
+            let host = ProcessInfo.processInfo.environment["API_HOST"] ?? "localhost:8001"
             return "http://\(host)"
         case .staging:
             // TODO: Update with staging URL when available
-            return "http://localhost:8000"
+            return "http://localhost:8001"
         case .production:
             return "https://vaulttracker-api.onrender.com"
         }
@@ -60,7 +60,7 @@ enum APIConfiguration {
     /// The API version prefix
     static let apiVersion = "/api/v1"
 
-    /// The full base path including version (e.g., "http://localhost:8000/api/v1")
+    /// The full base path including version (e.g., "http://localhost:8001/api/v1")
     static var baseAPIPath: String {
         "\(baseURL)\(apiVersion)"
     }
@@ -176,7 +176,7 @@ enum APIConfiguration {
 
     /// Constructs the full URL for an endpoint
     /// - Parameter endpoint: The endpoint path (e.g., "/api/v1/dashboard")
-    /// - Returns: The complete URL string (e.g., "http://localhost:8000/api/v1/dashboard")
+    /// - Returns: The complete URL string (e.g., "http://localhost:8001/api/v1/dashboard")
     static func url(for endpoint: String) -> String {
         "\(baseURL)\(endpoint)"
     }

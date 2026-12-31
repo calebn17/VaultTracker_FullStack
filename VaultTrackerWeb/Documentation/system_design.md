@@ -49,7 +49,7 @@ All authenticated routes live under `src/app/(authenticated)/` with an auth-guar
 
 ```typescript
 // Base URL resolution (api-client-context.tsx)
-process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_API_HOST ?? "http://localhost:8000";
+process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_API_HOST ?? "http://localhost:8001";
 ```
 
 ## React Query Hook Pattern

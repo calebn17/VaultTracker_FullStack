@@ -58,9 +58,9 @@ Both API and iOS must agree on the debug token. In the API `.env`: `DEBUG_AUTH_E
 
 ### Environment Switching
 
-- **iOS:** Compile-time `#if DEBUG` → `development` (reads `API_HOST` env var, default `localhost:8000`) / `production` (`https://vaulttracker-api.onrender.com`). No source change needed before archiving.
+- **iOS:** Compile-time `#if DEBUG` → `development` (reads `API_HOST` env var, default `localhost:8001`) / `production` (`https://vaulttracker-api.onrender.com`). No source change needed before archiving.
 - **API:** `.env` `DATABASE_URL` selects SQLite (default/local) or PostgreSQL (production on Neon via Render).
-- **Real device:** Set `API_HOST = 192.168.x.x:8000` in Xcode scheme environment variables (same Wi-Fi required).
+- **Real device:** Set `API_HOST = 192.168.x.x:8001` in Xcode scheme environment variables (same Wi-Fi required).
 
 ## Quick Commands
 
@@ -68,7 +68,7 @@ Both API and iOS must agree on the debug token. In the API `.env`: `DEBUG_AUTH_E
 
 ```bash
 source venv/bin/activate
-uvicorn app.main:app --reload          # Dev server at localhost:8000
+uvicorn app.main:app --reload --port 8001  # Dev server at localhost:8001
 ./venv/bin/python -m pytest tests/ -v  # All tests
 ./venv/bin/python -m pytest tests/test_transactions.py -q  # Single file
 ./venv/bin/ruff format --check . && ./venv/bin/ruff check --select E,F,I .  # Lint

@@ -611,7 +611,7 @@ The `/profile` page includes a "Danger Zone" section at the bottom:
 
 ```
 # .env.local
-NEXT_PUBLIC_API_URL=http://localhost:8000
+NEXT_PUBLIC_API_URL=http://localhost:8001
 NEXT_PUBLIC_FIREBASE_API_KEY=...
 NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=...
 NEXT_PUBLIC_FIREBASE_PROJECT_ID=...
@@ -707,7 +707,7 @@ NEXT_PUBLIC_FIREBASE_APP_ID=...
 
 ### Local Development
 
-1. Backend running at `localhost:8000` with `DEBUG_AUTH_ENABLED=true`
+1. Backend running at `localhost:8001` with `DEBUG_AUTH_ENABLED=true`
 2. `cd VaultTrackerWeb && npm run dev` → opens `localhost:3000`
 3. Sign in with Google (or configure debug auth for web)
 4. Add transaction via smart form → verify dashboard updates

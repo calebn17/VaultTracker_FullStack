@@ -14,7 +14,7 @@ Personal workflow: ingest files under `VaultTrackerScanner/inbox/`, preview smar
 ## Preconditions
 
 - Repo path: `VaultTrackerScanner/` (scanner root for `--root`).
-- API: `VaultTrackerAPI` running at `http://localhost:8000` with `DEBUG_AUTH_ENABLED=true` and Bearer `vaulttracker-debug-user` when doing real import.
+- API: `VaultTrackerAPI` running at `http://localhost:8001` with `DEBUG_AUTH_ENABLED=true` and Bearer `vaulttracker-debug-user` when doing real import.
 - Python: 3.11+ recommended; package editable-installed (`pip install -e ".[dev]"` from `VaultTrackerScanner/`) or `PYTHONPATH=VaultTrackerScanner/src`.
 
 ## Hard gates

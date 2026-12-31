@@ -410,7 +410,7 @@ Add **`e2e/fire.spec.ts`** following [`VaultTrackerWeb/Documentation/Testing Pla
 
 ### Manual Verification
 
-1. Start API locally: `uvicorn app.main:app --reload`
+1. Start API locally: `uvicorn app.main:app --reload --port 8001`
 2. Start web locally: `npm run dev`
 3. Log in, navigate to `/fire`
 4. Enter inputs, run simulation

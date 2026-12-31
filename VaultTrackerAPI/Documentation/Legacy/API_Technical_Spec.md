@@ -446,13 +446,13 @@ pip install -r requirements.txt
 
 ### Development Server
 ```bash
-uvicorn app.main:app --reload
+uvicorn app.main:app --reload --port 8001
 ```
 
 ### Endpoints
-- **API:** http://localhost:8000
-- **Interactive Docs (Swagger):** http://localhost:8000/docs
-- **Alternative Docs (ReDoc):** http://localhost:8000/redoc
+- **API:** http://localhost:8001
+- **Interactive Docs (Swagger):** http://localhost:8001/docs
+- **Alternative Docs (ReDoc):** http://localhost:8001/redoc
 
 ---
 

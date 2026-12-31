@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 from vaulttracker_scanner.models import ImportBatchResult, ImportFailed, ImportInserted
 
-DEFAULT_BASE_URL = "http://localhost:8000"
+DEFAULT_BASE_URL = "http://localhost:8001"
 DEFAULT_BEARER_TOKEN = "vaulttracker-debug-user"
 SMART_PATH = "/api/v1/transactions/smart"
 

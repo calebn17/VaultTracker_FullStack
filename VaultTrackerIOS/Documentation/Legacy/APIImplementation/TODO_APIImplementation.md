@@ -241,7 +241,7 @@
 ## Notes
 
 ### API Base URLs
-- **Development:** `http://localhost:8000`
+- **Development:** `http://localhost:8001`
 - **Production:** TBD
 
 ### Key Files to Modify

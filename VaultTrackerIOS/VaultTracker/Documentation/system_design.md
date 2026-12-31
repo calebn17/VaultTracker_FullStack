@@ -50,12 +50,12 @@ Firebase manages session state. `AuthManager` publishes `authenticationState` to
 
 | Build   | Environment | Backend                                       |
 | ------- | ----------- | --------------------------------------------- |
-| DEBUG   | development | `API_HOST` env var (default `localhost:8000`) |
+| DEBUG   | development | `API_HOST` env var (default `localhost:8001`) |
 | RELEASE | production  | `https://vaulttracker-api.onrender.com`       |
 
 Switch is compile-time `#if DEBUG` — no source change needed before archiving.
 
-**Real device:** Set `API_HOST = 192.168.x.x:8000` in Xcode scheme env vars; both devices must be on same Wi-Fi.
+**Real device:** Set `API_HOST = 192.168.x.x:8001` in Xcode scheme env vars; both devices must be on same Wi-Fi.
 
 ## Tab structure
 

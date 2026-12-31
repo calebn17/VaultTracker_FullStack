@@ -38,7 +38,7 @@ Same problem if you restart Postgres (`docker compose down -v`) but forget to re
 
 1. **Restart the FastAPI server** after wiping the database
    - This re-runs `lifespan` and recreates the schema
-2. **Verify** with a health check: `GET http://localhost:8000/health`
+2. **Verify** with a health check: `GET http://localhost:8001/health`
 3. **Check logs** — no `UndefinedTable` errors on subsequent requests
 
 ## Key Takeaway

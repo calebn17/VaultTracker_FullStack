@@ -104,7 +104,7 @@ A personal net-worth tracker iOS app. Users log financial transactions (buy/sell
 | `networthHistory` | `GET /api/v1/networth/history` |
 | `clearUserData` | `DELETE /api/v1/users/me/data` |
 
-Base URL reads `API_HOST` from the Xcode scheme's environment variables (defaults to `localhost:8000`). Set `API_HOST=192.168.x.x:8000` for physical device builds.
+Base URL reads `API_HOST` from the Xcode scheme's environment variables (defaults to `localhost:8001`). Set `API_HOST=192.168.x.x:8001` for physical device builds.
 
 ---
 
