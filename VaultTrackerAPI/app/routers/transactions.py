@@ -359,7 +359,7 @@ async def delete_transaction(
     deleted_at = transaction.date
     db.delete(transaction)
     db.flush()
-    on_manual_write(db, current_user, [account_id], [deleted_at])
+    rebuilt = on_manual_write(db, current_user, [account_id], [deleted_at])
     if asset:
         remaining = (
             db.query(Transaction).filter(Transaction.asset_id == asset.id).count()
@@ -369,35 +369,38 @@ async def delete_transaction(
         else:
             db.refresh(asset)
 
-    # Capture fields before the session expunges the deleted object.
-    tx_date = deleted_at
-    tx_type = transaction.transaction_type
-    tx_qty = transaction.quantity
-    tx_price = transaction.price_per_unit
-    if tx_date.tzinfo is None:
-        tx_date = tx_date.replace(tzinfo=timezone.utc)
-    else:
-        tx_date = tx_date.astimezone(timezone.utc)
+    # A checkpoint rebuild restores the statement position, so the deleted row
+    # did not change holdings on or after that date. Past snapshots stay put.
+    if not rebuilt:
+        # Capture fields before the session expunges the deleted object.
+        tx_date = deleted_at
+        tx_type = transaction.transaction_type
+        tx_qty = transaction.quantity
+        tx_price = transaction.price_per_unit
+        if tx_date.tzinfo is None:
+            tx_date = tx_date.replace(tzinfo=timezone.utc)
+        else:
+            tx_date = tx_date.astimezone(timezone.utc)
 
-    # The delta this transaction added to every snapshot on or after its date.
-    # A "buy" of qty@price added qty*price to net worth; reverting removes it.
-    # A "sell" subtracted qty*price; reverting adds it back.
-    delta = tx_qty * tx_price
-    if tx_type == "buy":
-        delta = -delta  # remove the asset's contribution
+        # The delta this transaction added to every snapshot on or after its date.
+        # A "buy" of qty@price added qty*price to net worth; reverting removes it.
+        # A "sell" subtracted qty*price; reverting adds it back.
+        delta = tx_qty * tx_price
+        if tx_type == "buy":
+            delta = -delta  # remove the asset's contribution
 
-    # Adjust all historical snapshots that were recorded on or after the trade
-    # date so the curve shape is preserved with corrected absolute values.
-    affected_snaps = (
-        db.query(NetWorthSnapshot)
-        .filter(
-            NetWorthSnapshot.user_id == current_user.id,
-            NetWorthSnapshot.date >= tx_date,
+        # Adjust all historical snapshots that were recorded on or after the trade
+        # date so the curve shape is preserved with corrected absolute values.
+        affected_snaps = (
+            db.query(NetWorthSnapshot)
+            .filter(
+                NetWorthSnapshot.user_id == current_user.id,
+                NetWorthSnapshot.date >= tx_date,
+            )
+            .all()
         )
-        .all()
-    )
-    for snap in affected_snaps:
-        snap.value = max(0.0, snap.value + delta)
+        for snap in affected_snaps:
+            snap.value = max(0.0, snap.value + delta)
 
     record_networth_snapshot(db, current_user.id)
     db.commit()

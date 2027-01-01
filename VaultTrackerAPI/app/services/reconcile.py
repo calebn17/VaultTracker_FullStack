@@ -119,10 +119,10 @@ def on_manual_write(
     user: User,
     account_ids: list[str],
     dates: list[datetime | date | str],
-) -> None:
+) -> bool:
     """Rebuild adjustments when a manual write lands on or before a checkpoint."""
     if not account_ids or not dates:
-        return
+        return False
     earliest = min(utc_calendar_date(value) for value in dates)
     seen: set[str] = set()
     rebuilt = False
@@ -138,12 +138,13 @@ def on_manual_write(
         if account is None:
             continue
         if _checkpoint_covers(db, account.id, earliest):
-            touched = _account_asset_ids(db, account.id) | _user_asset_ids(db, user.id)
+            touched = _account_asset_ids(db, account.id)
             replay_checkpoints(db, user, account, from_date=earliest)
             _recompute_assets(db, user.id, touched | _account_asset_ids(db, account.id))
             rebuilt = True
     if rebuilt:
         db.flush()
+    return rebuilt
 
 
 def replay_checkpoints(
@@ -382,13 +383,17 @@ def _apply_checkpoint_adjustments(
             name=item.get("name") or "",
             category=item["category"],
         )
-        price = float(item.get("price") or 1.0)
+        raw_price = item.get("price")
+        price = float(raw_price) if raw_price is not None else None
         quantity = float(item["quantity"])
         if asset.id in targets:
-            _, held_qty, _ = targets[asset.id]
+            _, held_qty, previous_price = targets[asset.id]
             quantity += held_qty
+            if price is None:
+                price = previous_price
         targets[asset.id] = (asset, quantity, price)
-        _maybe_set_statement_price(asset, price, when)
+        if price is not None:
+            _maybe_set_statement_price(asset, price, when)
 
     current = {
         pos.asset_id: pos for pos in account_positions(db, account.id, as_of=as_of)
@@ -397,6 +402,8 @@ def _apply_checkpoint_adjustments(
     for asset_id in asset_ids:
         if asset_id in targets:
             asset, target_qty, price = targets[asset_id]
+            if price is None:
+                price = _adjustment_price(db, asset, None)
         else:
             asset = db.query(Asset).filter(Asset.id == asset_id).one()
             target_qty = 0.0
@@ -459,22 +466,36 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value.astimezone(timezone.utc)
 
 
+def _is_statement_stamp(when: datetime) -> bool:
+    stamp = _as_utc(when)
+    return stamp.hour == 23 and stamp.minute == 59 and stamp.second == 59
+
+
 def _maybe_set_statement_price(asset: Asset, price: float, priced_at: datetime) -> None:
-    """Apply a statement price when it is the newest known quote."""
+    """Apply a statement price from the statement date, not from wall-clock now.
+
+    A live quote or trade on the same UTC date wins, because a statement is
+    stamped at the end of its date. A later statement date replaces an older
+    price. An earlier statement date never replaces a newer price. A corrected
+    statement on the same date replaces the earlier statement price.
+    """
     if price <= 0:
         return
-    current_at = _as_utc(asset.last_price_at)
     stamp = _as_utc(priced_at)
-    now = datetime.now(timezone.utc)
-    # A live refresh is stamped at wall-clock now. Keep it ahead of statement
-    # prices even when the statement date is later than that clock.
-    if (
-        asset.last_price is not None
-        and current_at is not None
-        and abs((current_at - now).total_seconds()) <= 300
-    ):
+    current_at = _as_utc(asset.last_price_at)
+    if asset.last_price is None or current_at is None:
+        asset.last_price = price
+        asset.last_price_at = stamp
         return
-    if asset.last_price is None or current_at is None or stamp >= current_at:
+    statement_day = stamp.date()
+    current_day = current_at.date()
+    if statement_day < current_day:
+        return
+    if statement_day > current_day:
+        asset.last_price = price
+        asset.last_price_at = stamp
+        return
+    if _is_statement_stamp(current_at) and stamp >= current_at:
         asset.last_price = price
         asset.last_price_at = stamp
 
@@ -499,10 +520,6 @@ def _account_asset_ids(db: Session, account_id: str) -> set[str]:
         .filter(Transaction.account_id == account_id)
         .all()
     }
-
-
-def _user_asset_ids(db: Session, user_id: str) -> set[str]:
-    return {row.id for row in db.query(Asset).filter(Asset.user_id == user_id).all()}
 
 
 def _recompute_assets(db: Session, user_id: str, asset_ids: set[str]) -> None:
