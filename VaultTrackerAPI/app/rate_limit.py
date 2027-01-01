@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import functools
+import hashlib
 import inspect
 import json
 import logging
@@ -58,6 +59,9 @@ def get_rate_limit_key(request: Request) -> str:
         return get_remote_address(request)
     if settings.debug_auth_enabled and token == _DEBUG_AUTH_TOKEN:
         return _DEBUG_RATE_LIMIT_KEY
+    if token.startswith("vtk_"):
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        return f"token:{digest}"
     sub = _decode_jwt_subject(token)
     if sub:
         return f"user:{sub}"

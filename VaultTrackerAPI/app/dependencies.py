@@ -32,6 +32,7 @@ from app.database import get_db
 from app.models.household import Household
 from app.models.household_membership import HouseholdMembership
 from app.models.user import User
+from app.services.api_token_service import TOKEN_PREFIX, authenticate_api_token
 
 # Well-known token sent by iOS debug builds.  Must match AuthTokenProvider.debugToken.
 _DEBUG_AUTH_TOKEN = "vaulttracker-debug-user"
@@ -88,6 +89,31 @@ async def get_current_user(
             detail="No token provided",
         )
 
+    if token.startswith(TOKEN_PREFIX):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+        )
+
+    return _user_from_firebase_or_debug(token, db)
+
+
+def _bearer_token(authorization: str) -> str:
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authorization header format. Expected 'Bearer <token>'",
+        )
+    token = authorization[7:]
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="No token provided",
+        )
+    return token
+
+
+def _user_from_firebase_or_debug(token: str, db: Session) -> User:
     if settings.debug_auth_enabled and token == _DEBUG_AUTH_TOKEN:
         firebase_id = _DEBUG_FIREBASE_ID
     else:
@@ -115,6 +141,28 @@ async def get_current_user(
         db.refresh(user)
 
     return user
+
+
+async def get_agent_or_user(
+    authorization: str = Header(
+        ..., description="Bearer token (Firebase JWT or vtk_ agent token)"
+    ),
+    db: Session = Depends(get_db),
+) -> User:
+    """
+    Accept a scoped `vtk_` agent token or the same Firebase/debug credentials
+    as `get_current_user`. Only token-marked automation routes use this.
+    """
+    token = _bearer_token(authorization)
+    if token.startswith(TOKEN_PREFIX):
+        user = authenticate_api_token(db, token)
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired token",
+            )
+        return user
+    return _user_from_firebase_or_debug(token, db)
 
 
 async def get_current_household(
