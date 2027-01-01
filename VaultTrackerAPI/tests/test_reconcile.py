@@ -676,3 +676,53 @@ def test_positions_are_computed_per_account(client, db_session, test_user):
 
     listed = _list_transactions(client)
     assert listed[0]["source"] == "manual"
+
+
+def test_put_and_delete_before_checkpoint_keep_statement_position(
+    client, db_session, test_user
+):
+    account, account_row, voo, cash, feb = _seed_schwab_estimates(
+        client, db_session, test_user
+    )
+    _apply_statement(
+        db_session, test_user, account_row, _statement_payload(account["id"])
+    )
+    created = _smart_buy(
+        client,
+        quantity=0.4,
+        price_per_unit=500.0,
+        date="2027-01-09T12:00:00Z",
+    )
+
+    updated = client.put(
+        f"/api/v1/transactions/{created['id']}/smart",
+        json={
+            "transaction_type": "buy",
+            "category": "stocks",
+            "asset_name": "Vanguard S&P 500 ETF",
+            "symbol": "VOO",
+            "quantity": 0.8,
+            "price_per_unit": 500.0,
+            "account_name": "Schwab",
+            "account_type": "brokerage",
+            "date": "2027-01-09T12:00:00Z",
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["source"] == "manual"
+    after_put = _list_transactions(client)
+    assert _account_qty_as_of(
+        after_put, account_id=account["id"], as_of=STATEMENT_AS_OF, symbol="VOO"
+    ) == pytest.approx(STATEMENT_VOO, abs=QTY_EPS)
+
+    deleted = client.delete(f"/api/v1/transactions/{created['id']}")
+    assert deleted.status_code == 204
+    after_delete = _list_transactions(client)
+    assert _account_qty_as_of(
+        after_delete, account_id=account["id"], as_of=STATEMENT_AS_OF, symbol="VOO"
+    ) == pytest.approx(STATEMENT_VOO, abs=QTY_EPS)
+    missing = client.get(f"/api/v1/transactions/{created['id']}")
+    assert missing.status_code == 404
+    assert cash["id"]
+    assert voo["id"]
+    assert feb.id

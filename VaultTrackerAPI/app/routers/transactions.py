@@ -42,6 +42,7 @@ from app.services.asset_sync import (
     update_asset_from_transaction,
 )
 from app.services.cache_service import invalidate_portfolio_caches
+from app.services.reconcile import on_manual_write
 from app.services.transaction_service import (
     SmartUpdateMissingLinkedAssetError,
     TransactionService,
@@ -63,6 +64,7 @@ def _to_enriched(t: Transaction) -> EnrichedTransactionResponse:
         price_per_unit=t.price_per_unit,
         total_value=t.quantity * t.price_per_unit,
         date=t.date,
+        source=t.source or "manual",
         asset=AssetSummary(
             id=a.id,
             name=a.name,
@@ -181,8 +183,11 @@ async def create_transaction(
         transaction.transaction_type,
         transaction.quantity,
         transaction.price_per_unit,
+        priced_at=when,
     )
 
+    db.flush()
+    on_manual_write(db, current_user, [account.id], [when])
     record_networth_snapshot(db, current_user.id, snapshot_at=when)
     db.commit()
     db.refresh(db_transaction)
@@ -280,6 +285,7 @@ async def update_transaction(
             detail="Transaction references a missing asset",
         )
 
+    old_date = transaction.date
     update_asset_from_transaction(
         db,
         asset,
@@ -299,8 +305,13 @@ async def update_transaction(
         transaction.transaction_type,
         transaction.quantity,
         transaction.price_per_unit,
+        priced_at=transaction.date,
     )
 
+    db.flush()
+    on_manual_write(
+        db, current_user, [transaction.account_id], [old_date, transaction.date]
+    )
     record_networth_snapshot(db, current_user.id, snapshot_at=transaction.date)
     db.commit()
     db.refresh(transaction)
@@ -344,6 +355,8 @@ async def delete_transaction(
             is_reversal=True,
         )
 
+    account_id = transaction.account_id
+    deleted_at = transaction.date
     db.delete(transaction)
     if asset:
         db.flush()
@@ -352,9 +365,11 @@ async def delete_transaction(
         )
         if remaining == 0:
             db.delete(asset)
+    db.flush()
+    on_manual_write(db, current_user, [account_id], [deleted_at])
 
     # Capture fields before the session expunges the deleted object.
-    tx_date = transaction.date
+    tx_date = deleted_at
     tx_type = transaction.transaction_type
     tx_qty = transaction.quantity
     tx_price = transaction.price_per_unit
