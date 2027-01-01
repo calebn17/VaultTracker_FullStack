@@ -24,6 +24,7 @@ from app.main import app
 from app.models.account import Account
 from app.models.account_import import AccountImport
 from app.models.asset import Asset
+from app.models.networth_snapshot import NetWorthSnapshot
 from app.models.recurring_buy import RecurringBuy
 from app.models.recurring_buy_occurrence import RecurringBuyOccurrence
 from app.models.transaction import Transaction
@@ -106,6 +107,18 @@ def review_http(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             with cleanup.begin() as conn:
                 conn.execute(text("DROP SCHEMA IF EXISTS s3_review CASCADE"))
             cleanup.dispose()
+
+
+def _pin_clock(monkeypatch: pytest.MonkeyPatch, when: datetime) -> None:
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return when.replace(tzinfo=None)
+            return when.astimezone(tz)
+
+    monkeypatch.setattr("app.services.price_service.datetime", FrozenDateTime)
+    monkeypatch.setattr("app.services.asset_sync.datetime", FrozenDateTime)
 
 
 def _utc(iso: str) -> datetime:
@@ -688,6 +701,7 @@ def test_backdated_buy_with_empty_last_price_keeps_newer_trade_price(review_http
 def test_delete_only_manual_row_keeps_live_last_price(review_http, monkeypatch):
     client, sessions = review_http
     _prime_user(client)
+    _pin_clock(monkeypatch, datetime(2027, 2, 2, 15, 0, tzinfo=timezone.utc))
     created = _smart_buy(
         client,
         quantity=2.0,
@@ -895,16 +909,6 @@ def test_activity_range_start_is_inclusive_and_replays_checkpoint(review_http):
     voo = _create_asset(
         client, name="Vanguard S&P 500 ETF", category="stocks", symbol="VOO"
     )
-    start_row = _insert_tx(
-        sessions,
-        user_id=user.id,
-        account_id=account["id"],
-        asset_id=voo["id"],
-        quantity=1.0,
-        price=500.0,
-        when="2027-01-10T15:00:00Z",
-        source="estimate",
-    )
     _insert_tx(
         sessions,
         user_id=user.id,
@@ -920,25 +924,41 @@ def test_activity_range_start_is_inclusive_and_replays_checkpoint(review_http):
         account["id"],
         _statement(
             account["id"],
-            as_of="2027-01-31",
+            as_of="2027-01-08",
             positions=[
                 {
                     "symbol": "VOO",
                     "name": "Vanguard S&P 500 ETF",
                     "category": "stocks",
-                    "quantity": 4.0,
+                    "quantity": 2.0,
                     "price": 500.0,
                 }
             ],
         ),
     )
-    before = _qty_as_of(
-        _list_tx(client),
+    kept_before = _insert_tx(
+        sessions,
+        user_id=user.id,
         account_id=account["id"],
-        as_of="2027-01-31",
-        symbol="VOO",
+        asset_id=voo["id"],
+        quantity=1.0,
+        price=500.0,
+        when="2027-01-09T15:00:00Z",
+        source="estimate",
     )
-    assert before == pytest.approx(4.0, abs=QTY_EPS)
+    start_row = _insert_tx(
+        sessions,
+        user_id=user.id,
+        account_id=account["id"],
+        asset_id=voo["id"],
+        quantity=1.0,
+        price=500.0,
+        when="2027-01-10T15:00:00Z",
+        source="estimate",
+    )
+    before_ids = {row["id"] for row in _list_tx(client)}
+    assert start_row.id in before_ids
+    assert kept_before.id in before_ids
 
     _apply_activity(
         sessions,
@@ -965,14 +985,16 @@ def test_activity_range_start_is_inclusive_and_replays_checkpoint(review_http):
     )
     ids = {row["id"] for row in _list_tx(client)}
     assert start_row.id not in ids
+    assert kept_before.id in ids
     after = _qty_as_of(
         _list_tx(client),
         account_id=account["id"],
-        as_of="2027-01-31",
+        as_of="2027-01-08",
         symbol="VOO",
     )
-    assert after == pytest.approx(4.0, abs=QTY_EPS)
+    assert after == pytest.approx(2.0, abs=QTY_EPS)
     voo_asset = _asset_by_symbol(client, "VOO")
+    # manual 2 + kept estimate 1 + imported 1; the start-date estimate is gone
     assert voo_asset["quantity"] == pytest.approx(4.0, abs=QTY_EPS)
 
 
@@ -1343,7 +1365,16 @@ def test_hook_uses_earliest_date_and_user_scope(review_http):
             .count()
         )
         assert adjustments >= 1
-        assert voo["id"]
+        position = _qty_as_of(
+            _list_tx(client),
+            account_id=account["id"],
+            as_of="2027-01-31",
+            symbol="VOO",
+        )
+        assert position == pytest.approx(3.912, abs=QTY_EPS)
+        owned = session.query(Asset).filter(Asset.id == voo["id"]).one()
+        assert owned.user_id == user.id
+        assert owned.quantity == pytest.approx(4.5, abs=QTY_EPS)
     finally:
         session.close()
 
@@ -1857,13 +1888,14 @@ def test_smart_update_rebuilds_old_and_new_accounts(review_http):
     ) == pytest.approx(1.0, abs=QTY_EPS)
 
 
-def test_plain_write_stamps_last_price_at_trade_date(review_http):
+def test_plain_write_stamps_last_price_at_trade_date(review_http, monkeypatch):
     client, sessions = review_http
     _prime_user(client)
     account = _create_account(client)
     voo = _create_asset(
         client, name="Vanguard S&P 500 ETF", category="stocks", symbol="VOO"
     )
+    _pin_clock(monkeypatch, datetime(2027, 2, 2, 15, 0, tzinfo=timezone.utc))
     created = _plain_create(
         client,
         asset_id=voo["id"],
@@ -1880,11 +1912,37 @@ def test_plain_write_stamps_last_price_at_trade_date(review_http):
         assert stamped.astimezone(timezone.utc) == _utc("2027-01-10T15:00:00Z")
     finally:
         session.close()
+    newer = _plain_create(
+        client,
+        asset_id=voo["id"],
+        account_id=account["id"],
+        price_per_unit=600.0,
+        date="2027-01-20T15:00:00Z",
+    )
+    backdated = _plain_create(
+        client,
+        asset_id=voo["id"],
+        account_id=account["id"],
+        price_per_unit=400.0,
+        date="2027-01-12T15:00:00Z",
+    )
+    session = sessions()
+    try:
+        asset = session.query(Asset).filter(Asset.id == voo["id"]).one()
+        assert asset.last_price == pytest.approx(600.0)
+        stamped = asset.last_price_at
+        if stamped.tzinfo is None:
+            stamped = stamped.replace(tzinfo=timezone.utc)
+        assert stamped.astimezone(timezone.utc) == _utc("2027-01-20T15:00:00Z")
+    finally:
+        session.close()
+    assert newer["id"]
+    assert backdated["id"]
 
     updated = client.put(
-        f"/api/v1/transactions/{created['id']}",
+        f"/api/v1/transactions/{newer['id']}",
         headers=DEBUG_AUTH,
-        json={"price_per_unit": 525.0, "date": "2027-01-14T15:00:00Z"},
+        json={"price_per_unit": 525.0, "date": "2027-01-22T15:00:00Z"},
     )
     assert updated.status_code == 200, updated.text
     session = sessions()
@@ -1894,9 +1952,10 @@ def test_plain_write_stamps_last_price_at_trade_date(review_http):
         stamped = asset.last_price_at
         if stamped.tzinfo is None:
             stamped = stamped.replace(tzinfo=timezone.utc)
-        assert stamped.astimezone(timezone.utc) == _utc("2027-01-14T15:00:00Z")
+        assert stamped.astimezone(timezone.utc) == _utc("2027-01-22T15:00:00Z")
     finally:
         session.close()
+    assert created["id"]
 
 
 def test_reversal_revalues_remaining_quantity(review_http):
@@ -1986,26 +2045,47 @@ def test_estimate_utc_offset_on_statement_date_is_removed(review_http):
     voo = _create_asset(
         client, name="Vanguard S&P 500 ETF", category="stocks", symbol="VOO"
     )
-    kept = _insert_tx(
-        sessions,
-        user_id=user.id,
-        account_id=account["id"],
-        asset_id=voo["id"],
-        quantity=1.0,
-        price=500.0,
-        when=datetime(2027, 2, 1, 1, 0, tzinfo=timezone.utc),
-        source="estimate",
-    )
-    removed = _insert_tx(
-        sessions,
-        user_id=user.id,
-        account_id=account["id"],
-        asset_id=voo["id"],
-        quantity=1.0,
-        price=500.0,
-        when=datetime(2027, 1, 31, 15, 0, tzinfo=timezone.utc),
-        source="estimate",
-    )
+    session = sessions()
+    try:
+        if session.bind.dialect.name == "postgresql":
+            session.execute(text("SET TIME ZONE 'America/New_York'"))
+            session.commit()
+    finally:
+        session.close()
+    # Insert offset text directly so SQLite keeps the offset instead of
+    # dropping it to a naive wall-clock value.
+    removed_id = str(uuid.uuid4())
+    kept_id = str(uuid.uuid4())
+    session = sessions()
+    try:
+        session.execute(
+            text(
+                """
+                INSERT INTO transactions (
+                    id, user_id, asset_id, account_id, transaction_type,
+                    quantity, price_per_unit, date, source
+                ) VALUES
+                (:removed_id, :user_id, :asset_id, :account_id, 'buy',
+                 1.0, 500.0, :removed_at, 'estimate'),
+                (:kept_id, :user_id, :asset_id, :account_id, 'buy',
+                 1.0, 500.0, :kept_at, 'estimate')
+                """
+            ),
+            {
+                "removed_id": removed_id,
+                "kept_id": kept_id,
+                "user_id": user.id,
+                "asset_id": voo["id"],
+                "account_id": account["id"],
+                # 2027-02-01 02:00+05:00 is 2027-01-31 21:00 UTC.
+                "removed_at": "2027-02-01 02:00:00+05:00",
+                # 2027-01-31 22:00-05:00 is 2027-02-01 03:00 UTC.
+                "kept_at": "2027-01-31 22:00:00-05:00",
+            },
+        )
+        session.commit()
+    finally:
+        session.close()
     _apply_statement(
         sessions,
         account["id"],
@@ -2023,5 +2103,675 @@ def test_estimate_utc_offset_on_statement_date_is_removed(review_http):
         ),
     )
     ids = {row["id"] for row in _list_tx(client)}
-    assert kept.id in ids
-    assert removed.id not in ids
+    assert kept_id in ids
+    assert removed_id not in ids
+
+
+def _asset_with_balance(
+    client: TestClient,
+    *,
+    name: str,
+    category: str,
+    quantity: float,
+    current_value: float,
+    symbol: str | None = None,
+) -> dict:
+    response = client.post(
+        "/api/v1/assets",
+        headers=DEBUG_AUTH,
+        json={
+            "name": name,
+            "symbol": symbol,
+            "category": category,
+            "quantity": quantity,
+            "current_value": current_value,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_manual_write_does_not_zero_assets_without_transactions(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    _create_asset(client, name="Vanguard S&P 500 ETF", category="stocks", symbol="VOO")
+    house = _asset_with_balance(
+        client,
+        name="House",
+        category="realEstate",
+        quantity=1.0,
+        current_value=500_000.0,
+    )
+    savings = _asset_with_balance(
+        client,
+        name="Savings",
+        category="cash",
+        quantity=2000.0,
+        current_value=2000.0,
+    )
+    _smart_buy(client, quantity=1.0, price_per_unit=500.0, date="2027-01-10T15:00:00Z")
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 1.0,
+                    "price": 500.0,
+                }
+            ],
+        ),
+    )
+    before = _get(client, "/api/v1/dashboard")["totalNetWorth"]
+    assert before == pytest.approx(502_500.0)
+    _smart_buy(client, quantity=0.1, price_per_unit=500.0, date="2027-01-12T15:00:00Z")
+    house_after = _asset_by_id(client, house["id"])
+    savings_after = _asset_by_id(client, savings["id"])
+    assert house_after["quantity"] == pytest.approx(1.0)
+    assert house_after["current_value"] == pytest.approx(500_000.0)
+    assert savings_after["quantity"] == pytest.approx(2000.0)
+    assert savings_after["current_value"] == pytest.approx(2000.0)
+    after = _get(client, "/api/v1/dashboard")["totalNetWorth"]
+    assert after == pytest.approx(502_500.0)
+
+
+def test_statement_line_without_price_keeps_existing_value(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    created = _smart_buy(
+        client,
+        quantity=2.0,
+        price_per_unit=500.0,
+        date="2027-01-10T15:00:00Z",
+    )
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            as_of="2027-02-15",
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 2.0,
+                }
+            ],
+        ),
+    )
+    asset = _asset_by_id(client, created["asset_id"])
+    assert asset["last_price"] == pytest.approx(500.0)
+    assert asset["current_value"] == pytest.approx(1000.0)
+    session = sessions()
+    try:
+        row = session.query(Asset).filter(Asset.id == created["asset_id"]).one()
+        assert row.last_price == pytest.approx(500.0)
+        assert row.current_value == pytest.approx(1000.0)
+    finally:
+        session.close()
+
+
+def test_same_day_statement_does_not_overwrite_live_quote(review_http, monkeypatch):
+    client, sessions = review_http
+    _prime_user(client)
+    _pin_clock(monkeypatch, datetime(2027, 2, 2, 16, 0, tzinfo=timezone.utc))
+    created = _smart_buy(
+        client,
+        quantity=2.0,
+        price_per_unit=500.0,
+        date="2027-01-20T15:00:00Z",
+    )
+
+    async def fake_stock(self, symbol: str, *, use_cache: bool = True):
+        return 600.0 if symbol.upper() == "VOO" else None
+
+    monkeypatch.setattr(
+        "app.services.price_service.PriceService.get_stock_price",
+        fake_stock,
+    )
+    refreshed = client.post("/api/v1/prices/refresh", headers=DEBUG_AUTH)
+    assert refreshed.status_code == 200, refreshed.text
+    _apply_statement(
+        sessions,
+        created["account_id"],
+        _statement(
+            created["account_id"],
+            as_of="2027-02-02",
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 2.0,
+                    "price": 550.0,
+                }
+            ],
+        ),
+    )
+    asset = _asset_by_id(client, created["asset_id"])
+    assert asset["last_price"] == pytest.approx(600.0)
+    assert asset["current_value"] == pytest.approx(1200.0)
+
+
+def test_older_statement_does_not_overwrite_newer_price(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    created = _smart_buy(
+        client,
+        quantity=2.0,
+        price_per_unit=500.0,
+        date="2027-01-10T15:00:00Z",
+    )
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            as_of="2027-02-28",
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 2.0,
+                    "price": 600.0,
+                }
+            ],
+        ),
+    )
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            as_of="2027-01-31",
+            source_label="older.pdf",
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 2.0,
+                    "price": 400.0,
+                }
+            ],
+        ),
+    )
+    asset = _asset_by_id(client, created["asset_id"])
+    assert asset["last_price"] == pytest.approx(600.0)
+    assert asset["current_value"] == pytest.approx(1200.0)
+
+
+def test_corrected_same_date_statement_updates_price(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    created = _smart_buy(
+        client,
+        quantity=2.0,
+        price_per_unit=500.0,
+        date="2027-01-10T15:00:00Z",
+    )
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            source_label="first.pdf",
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 2.0,
+                    "price": 500.0,
+                }
+            ],
+        ),
+    )
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            source_label="corrected.pdf",
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 2.0,
+                    "price": 525.0,
+                }
+            ],
+        ),
+    )
+    asset = _asset_by_id(client, created["asset_id"])
+    assert asset["last_price"] == pytest.approx(525.0)
+
+
+def test_absent_cash_is_zeroed(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    cash = _create_asset(client, name="Cash", category="cash")
+    _smart_buy(client, quantity=1.0, date="2027-01-10T15:00:00Z")
+    user = _user(sessions)
+    _insert_tx(
+        sessions,
+        user_id=user.id,
+        account_id=account["id"],
+        asset_id=cash["id"],
+        quantity=100.0,
+        price=1.0,
+        when="2027-01-11T15:00:00Z",
+        source="manual",
+    )
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 1.0,
+                    "price": 500.0,
+                }
+            ],
+        ),
+    )
+    assert _qty_as_of(
+        _list_tx(client),
+        account_id=account["id"],
+        as_of=STATEMENT_AS_OF,
+        category="cash",
+    ) == pytest.approx(0.0, abs=QTY_EPS)
+    assert _asset_by_id(client, cash["id"])["quantity"] == pytest.approx(
+        0.0, abs=QTY_EPS
+    )
+
+
+def test_activity_import_of_new_holding_sets_asset_quantity(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    _apply_activity(
+        sessions,
+        account["id"],
+        {
+            "account_id": account["id"],
+            "kind": "activity",
+            "period_start": "2027-01-01",
+            "as_of": "2027-01-31",
+            "source_label": "activity.csv",
+            "transactions": [
+                {
+                    "symbol": "AAPL",
+                    "name": "Apple",
+                    "category": "stocks",
+                    "transaction_type": "buy",
+                    "quantity": 3.0,
+                    "price_per_unit": 180.0,
+                    "date": "2027-01-16T15:00:00Z",
+                    "external_id": "new-holding",
+                }
+            ],
+        },
+    )
+    apple = _asset_by_symbol(client, "AAPL")
+    assert apple["quantity"] == pytest.approx(3.0)
+    assert apple["current_value"] == pytest.approx(540.0)
+
+
+def test_cash_line_does_not_match_real_estate_of_the_same_name(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    home = _create_asset(client, name="Cash", category="realEstate")
+    cash = _create_asset(client, name="Cash", category="cash")
+    session = sessions()
+    try:
+        row = session.query(Asset).filter(Asset.id == home["id"]).one()
+        row.quantity = 1.0
+        row.current_value = 250_000.0
+        session.commit()
+    finally:
+        session.close()
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            positions=[
+                {
+                    "symbol": None,
+                    "name": "Cash",
+                    "category": "cash",
+                    "quantity": 40.0,
+                    "price": 1.0,
+                }
+            ],
+        ),
+    )
+    assert _asset_by_id(client, cash["id"])["quantity"] == pytest.approx(40.0)
+    home_after = _asset_by_id(client, home["id"])
+    assert home_after["quantity"] == pytest.approx(1.0)
+    assert home_after["current_value"] == pytest.approx(250_000.0)
+    assert home_after["category"] == "realEstate"
+
+
+def test_name_match_requires_category(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    stocks = _create_asset(
+        client, name="Shared Holding", category="stocks", symbol="SHR"
+    )
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            positions=[
+                {
+                    "symbol": None,
+                    "name": "Shared Holding",
+                    "category": "retirement",
+                    "quantity": 2.0,
+                    "price": 10.0,
+                }
+            ],
+        ),
+    )
+    assert _asset_by_id(client, stocks["id"])["quantity"] == pytest.approx(0.0)
+    retirement = [
+        row
+        for row in _get(client, "/api/v1/assets")
+        if row["name"] == "Shared Holding" and row["category"] == "retirement"
+    ]
+    assert len(retirement) == 1
+    assert retirement[0]["id"] != stocks["id"]
+    assert retirement[0]["quantity"] == pytest.approx(2.0)
+
+
+def test_activity_inside_checkpoint_range_rebuilds_that_checkpoint(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    _create_asset(client, name="Vanguard S&P 500 ETF", category="stocks", symbol="VOO")
+    _smart_buy(client, quantity=2.0, date="2027-01-05T15:00:00Z")
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            as_of="2027-01-15",
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 2.0,
+                    "price": 500.0,
+                }
+            ],
+        ),
+    )
+    _apply_activity(
+        sessions,
+        account["id"],
+        {
+            "account_id": account["id"],
+            "kind": "activity",
+            "period_start": "2027-01-10",
+            "as_of": "2027-01-20",
+            "source_label": "activity.csv",
+            "transactions": [
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "transaction_type": "buy",
+                    "quantity": 1.0,
+                    "price_per_unit": 500.0,
+                    "date": "2027-01-12T15:00:00Z",
+                    "external_id": "inside-checkpoint",
+                }
+            ],
+        },
+    )
+    assert _qty_as_of(
+        _list_tx(client),
+        account_id=account["id"],
+        as_of="2027-01-15",
+        symbol="VOO",
+    ) == pytest.approx(2.0, abs=QTY_EPS)
+
+
+def test_full_replay_rebuilds_earlier_checkpoint_and_drops_stale_adjustments(
+    review_http,
+):
+    client, sessions = review_http
+    _prime_user(client)
+    user = _user(sessions)
+    account = _create_account(client)
+    _create_asset(client, name="Vanguard S&P 500 ETF", category="stocks", symbol="VOO")
+    _smart_buy(client, quantity=1.0, date="2027-01-05T15:00:00Z")
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            as_of="2027-01-15",
+            source_label="jan15.pdf",
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 1.0,
+                    "price": 500.0,
+                }
+            ],
+        ),
+    )
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            as_of="2027-01-31",
+            source_label="jan31.pdf",
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 1.0,
+                    "price": 500.0,
+                }
+            ],
+        ),
+    )
+    session = sessions()
+    try:
+        db_user = session.query(User).filter(User.id == user.id).one()
+        account_row = session.query(Account).filter(Account.id == account["id"]).one()
+        from app.services.reconcile import replay_checkpoints
+
+        replay_checkpoints(session, db_user, account_row)
+        session.commit()
+        adjustments = (
+            session.query(Transaction)
+            .filter(
+                Transaction.account_id == account["id"],
+                Transaction.source == "adjustment",
+            )
+            .all()
+        )
+        dates = sorted({utc_calendar_date(row.date).isoformat() for row in adjustments})
+        assert dates == []
+    finally:
+        session.close()
+    assert _qty_as_of(
+        _list_tx(client),
+        account_id=account["id"],
+        as_of="2027-01-15",
+        symbol="VOO",
+    ) == pytest.approx(1.0, abs=QTY_EPS)
+
+
+def test_smart_update_past_checkpoint_rebuilds_position(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    _create_asset(client, name="Vanguard S&P 500 ETF", category="stocks", symbol="VOO")
+    created = _smart_buy(client, quantity=1.0, date="2027-02-10T15:00:00Z")
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 1.0,
+                    "price": 500.0,
+                }
+            ],
+        ),
+    )
+    updated = client.put(
+        f"/api/v1/transactions/{created['id']}/smart",
+        headers=DEBUG_AUTH,
+        json={
+            "transaction_type": "buy",
+            "category": "stocks",
+            "asset_name": "Vanguard S&P 500 ETF",
+            "symbol": "VOO",
+            "quantity": 1.0,
+            "price_per_unit": 500.0,
+            "account_name": "Schwab",
+            "account_type": "brokerage",
+            "date": "2027-01-10T15:00:00Z",
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert _qty_as_of(
+        _list_tx(client),
+        account_id=account["id"],
+        as_of=STATEMENT_AS_OF,
+        symbol="VOO",
+    ) == pytest.approx(1.0, abs=QTY_EPS)
+
+
+def test_delete_before_checkpoint_keeps_prior_net_worth_snapshots(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    _create_asset(client, name="Vanguard S&P 500 ETF", category="stocks", symbol="VOO")
+    first = _smart_buy(
+        client,
+        quantity=1.0,
+        price_per_unit=500.0,
+        date="2027-01-10T15:00:00Z",
+    )
+    _smart_buy(
+        client,
+        quantity=1.0,
+        price_per_unit=500.0,
+        date="2027-01-12T15:00:00Z",
+    )
+    _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 2.0,
+                    "price": 500.0,
+                }
+            ],
+        ),
+    )
+    session = sessions()
+    try:
+        before = {
+            snap.date: snap.value for snap in session.query(NetWorthSnapshot).all()
+        }
+    finally:
+        session.close()
+    deleted = client.delete(f"/api/v1/transactions/{first['id']}", headers=DEBUG_AUTH)
+    assert deleted.status_code == 204
+    assert _qty_as_of(
+        _list_tx(client),
+        account_id=account["id"],
+        as_of=STATEMENT_AS_OF,
+        symbol="VOO",
+    ) == pytest.approx(2.0, abs=QTY_EPS)
+    session = sessions()
+    try:
+        after = {
+            snap.date: snap.value for snap in session.query(NetWorthSnapshot).all()
+        }
+    finally:
+        session.close()
+    for when, value in before.items():
+        assert after[when] == pytest.approx(value)
+
+
+def test_duplicate_warning_includes_category_and_is_not_repeated(review_http):
+    client, sessions = review_http
+    _prime_user(client)
+    account = _create_account(client)
+    result = _apply_statement(
+        sessions,
+        account["id"],
+        _statement(
+            account["id"],
+            positions=[
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 1.0,
+                    "price": 500.0,
+                },
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF",
+                    "category": "stocks",
+                    "quantity": 2.0,
+                    "price": 510.0,
+                },
+                {
+                    "symbol": "VOO",
+                    "name": "Vanguard S&P 500 ETF 401k",
+                    "category": "retirement",
+                    "quantity": 1.0,
+                    "price": 500.0,
+                },
+            ],
+        ),
+    )
+    assert result.warnings == ["summed 2 statement lines for VOO"]
+    stocks = _asset_by_symbol(client, "VOO", "stocks")
+    assert stocks["quantity"] == pytest.approx(3.0)
+    assert stocks["last_price"] == pytest.approx(510.0)

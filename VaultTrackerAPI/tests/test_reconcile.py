@@ -6,14 +6,24 @@ transaction responses.
 
 from __future__ import annotations
 
+import os
 import uuid
 from datetime import datetime, timezone
 
 import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
 
+import app.database as db
+from app.database import Base, get_db
+from app.dependencies import get_current_user
+from app.main import app
+from app.migrations import apply_migrations
 from app.models.account import Account
 from app.models.asset import Asset
 from app.models.transaction import Transaction
+from app.models.user import User
 
 JAN_DATES = (
     "2027-01-04T15:00:00Z",
@@ -27,6 +37,110 @@ STATEMENT_VOO = 3.912
 STATEMENT_CASH = 120.40
 STATEMENT_VOO_PRICE = 505.00
 QTY_EPS = 1e-6
+
+
+def _postgres_url() -> str | None:
+    raw = os.environ.get("VT_S1_POSTGRES_URL", "").strip()
+    if not raw:
+        return None
+    url = make_url(raw)
+    if url.drivername == "postgresql":
+        url = url.set(drivername="postgresql+psycopg2")
+    database = (url.database or "").lower()
+    if "scratch" not in database and "test" not in database:
+        pytest.fail(
+            f"Postgres URL must name a scratch/test database, got {url.database!r}"
+        )
+    return url.render_as_string(hide_password=False)
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def reconcile_backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """Run the locked reconcile tests on SQLite and, when configured, Postgres."""
+    if request.param == "sqlite":
+        yield
+        return
+
+    url = _postgres_url()
+    if url is None:
+        pytest.skip("VT_S1_POSTGRES_URL is not set")
+    bootstrap = create_engine(url)
+    with bootstrap.begin() as conn:
+        conn.execute(text("DROP SCHEMA IF EXISTS s3_reconcile CASCADE"))
+        conn.execute(text("CREATE SCHEMA s3_reconcile"))
+    bootstrap.dispose()
+    engine = create_engine(
+        url,
+        connect_args={"options": "-csearch_path=s3_reconcile"},
+    )
+    Base.metadata.create_all(bind=engine)
+    apply_migrations(engine)
+    session_factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    monkeypatch.setattr(db, "engine", engine)
+    monkeypatch.setattr(db, "SessionLocal", session_factory)
+    try:
+        yield
+    finally:
+        engine.dispose()
+        cleanup = create_engine(url)
+        with cleanup.begin() as conn:
+            conn.execute(text("DROP SCHEMA IF EXISTS s3_reconcile CASCADE"))
+        cleanup.dispose()
+
+
+@pytest.fixture
+def db_session(reconcile_backend):
+    session = db.SessionLocal()
+    if session.bind.dialect.name == "postgresql":
+        Base.metadata.drop_all(bind=session.bind)
+        Base.metadata.create_all(bind=session.bind)
+        apply_migrations(session.bind)
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture
+def test_user(db_session):
+    user = User(firebase_id="test-firebase")
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+    return user
+
+
+@pytest.fixture
+def client(db_session, test_user):
+    def override_get_db():
+        yield db_session
+
+    def override_get_current_user():
+        return test_user
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_get_current_user
+
+    from fastapi.testclient import TestClient
+
+    with TestClient(app) as test_client:
+        yield test_client
+
+    app.dependency_overrides.clear()
+
+
+def _pin_refresh_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refresh stamps last_price_at at this instant, after the statement date."""
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            pinned = datetime(2027, 2, 2, 15, 0, tzinfo=timezone.utc)
+            if tz is None:
+                return pinned.replace(tzinfo=None)
+            return pinned.astimezone(tz)
+
+    monkeypatch.setattr("app.services.price_service.datetime", FrozenDateTime)
 
 
 def _utc(iso: str) -> datetime:
@@ -499,6 +613,7 @@ def test_activity_import_removes_estimates_only_inside_range(
 def test_old_statement_price_does_not_overwrite_newer_last_price(
     client, db_session, test_user, monkeypatch
 ):
+    _pin_refresh_clock(monkeypatch)
     created = _smart_buy(
         client,
         quantity=STATEMENT_VOO,
