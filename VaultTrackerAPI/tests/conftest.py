@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from starlette.requests import Request
 
 import app.database as db
 from app.database import Base, get_db
@@ -32,6 +33,7 @@ from app.dependencies import get_current_user  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.rate_limit import (  # noqa: E402
+    coerce_json_response,
     limiter,
     rate_limit_read,
     reset_rate_limit_storage,
@@ -148,12 +150,12 @@ def _mount_s2_agent_probe() -> None:
         return
 
     from fastapi import Depends
-    from starlette.requests import Request
 
     from app.dependencies import get_agent_or_user
 
     @app.get(S2_AGENT_PROBE_PATH)
     @limiter.limit(rate_limit_read)
+    @coerce_json_response
     async def s2_agent_probe(
         request: Request,  # noqa: ARG001 — SlowAPI reads the request
         current_user: User = Depends(get_agent_or_user),
