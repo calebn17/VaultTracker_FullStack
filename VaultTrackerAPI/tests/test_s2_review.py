@@ -204,6 +204,37 @@ def test_list_tokens_returns_exact_public_keys(review_http):
     assert set(created) == PUBLIC_TOKEN_KEYS | {"token"}
 
 
+def test_list_returns_live_and_revoked_tokens_with_public_keys(review_http):
+    client, _session_factory = review_http
+    live = _create_token(client, "live-agent")
+    revoked = _create_token(client, "revoked-agent")
+
+    revoke = client.delete(f"/api/v1/api-tokens/{revoked['id']}", headers=DEBUG_AUTH)
+    assert revoke.status_code == 204
+
+    listed = client.get("/api/v1/api-tokens", headers=DEBUG_AUTH)
+    assert listed.status_code == 200
+    rows = listed.json()
+    assert {row["id"] for row in rows} == {live["id"], revoked["id"]}
+    assert len(rows) == 2
+    for row in rows:
+        assert set(row) == PUBLIC_TOKEN_KEYS
+        assert "token_hash" not in row
+        assert "user_id" not in row
+        assert "token" not in row
+    assert live["token"] not in listed.text
+    assert revoked["token"] not in listed.text
+
+    by_id = {row["id"]: row for row in rows}
+    assert by_id[live["id"]]["revoked_at"] is None
+    assert by_id[revoked["id"]]["revoked_at"] is not None
+
+    denied = client.get(S2_AGENT_PROBE_PATH, headers=_token_header(revoked["token"]))
+    still_live = client.get(S2_AGENT_PROBE_PATH, headers=_token_header(live["token"]))
+    assert denied.status_code == 401
+    assert still_live.status_code == 200
+
+
 def test_live_token_is_rejected_on_every_authenticated_route(review_http):
     client, _session_factory = review_http
     created = _create_token(client)
