@@ -7,15 +7,20 @@ red-baseline file `tests/test_migrations.py`.
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import re
 import time
+import uuid
 from datetime import date, datetime, timezone
 
 import pytest
 from fastapi import APIRouter
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 _OLD_CORE_SQL = """
@@ -76,8 +81,11 @@ def _sqlite_engine(url: str = "sqlite://"):
 
 
 def _apply_old_core_schema(engine) -> None:
+    ddl = _OLD_CORE_SQL
+    if engine.dialect.name == "postgresql":
+        ddl = ddl.replace("DATETIME", "TIMESTAMP WITH TIME ZONE")
     with engine.begin() as conn:
-        for statement in _OLD_CORE_SQL.split(";"):
+        for statement in ddl.split(";"):
             sql = statement.strip()
             if sql:
                 conn.execute(text(sql))
@@ -504,15 +512,28 @@ def test_delete_transaction_and_account_with_sync_links(client, test_user, db_se
         _disable_sqlite_fks(db_session)
 
 
-def test_main_mounts_automation_router():
-    import inspect as pyinspect
-
+def test_main_serves_automation_routes_under_api_v1(monkeypatch):
+    """
+    Execute a private copy of `main.py` with a probe route on the automation
+    router, then request it. The copy keeps the shared `app.main.app` untouched.
+    """
     import app.main as main
-    from app.routers.automation import router as automation_router
+    import app.routers.automation as automation
 
-    source = pyinspect.getsource(main)
-    assert "include_router(automation_router" in source
-    assert main.automation_router is automation_router
+    probe_router = APIRouter()
+
+    @probe_router.get("/s1-mount-probe")
+    def _probe():
+        return {"mounted": True}
+
+    monkeypatch.setattr(automation, "router", probe_router)
+    spec = importlib.util.spec_from_file_location("s1_main_copy", main.__file__)
+    main_copy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main_copy)
+
+    response = TestClient(main_copy.app).get("/api/v1/s1-mount-probe")
+    assert response.status_code == 200
+    assert response.json() == {"mounted": True}
 
 
 def test_automation_router_includes_discovered_child(monkeypatch):
@@ -601,55 +622,153 @@ def test_last_price_at_ddl_is_timestamptz_on_postgres():
     assert last_price_at_ddl(_Engine("sqlite")) == "TIMESTAMP"
 
 
-def _scratch_postgres_url() -> str | None:
+def _require_scratch_database(url: str) -> None:
+    """Refuse databases whose name lacks a whole word `test` or `scratch`."""
+    name = make_url(url).database or ""
+    words = re.split(r"[^a-z0-9]+", name.lower())
+    if "test" not in words and "scratch" not in words:
+        raise AssertionError(
+            "VT_S1_POSTGRES_URL must name a scratch database with the word "
+            "'test' or 'scratch' in its name"
+        )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://u:p@host/vaulttracker",
+        "postgresql://u:p@host/latest_prod",
+        "postgresql://u:p@host/neondb?sslrootcert=/x/test.crt",
+    ],
+)
+def test_scratch_guard_rejects_real_databases(url):
+    with pytest.raises(AssertionError, match="must name a scratch database"):
+        _require_scratch_database(url)
+
+
+@pytest.fixture
+def pg_engine():
+    """Engine bound to a throwaway schema; connection errors fail the test."""
     url = os.environ.get("VT_S1_POSTGRES_URL", "").strip()
     if not url:
-        return None
-    name = url.rsplit("/", 1)[-1].split("?")[0].lower()
-    if "test" not in name and "scratch" not in name:
-        raise AssertionError(
-            "VT_S1_POSTGRES_URL must name a scratch database containing "
-            "'test' or 'scratch'"
-        )
-    return url
-
-
-def test_postgres_upgrade_last_price_at_is_timestamptz():
-    url = _scratch_postgres_url()
-    if url is None:
         pytest.skip("VT_S1_POSTGRES_URL is not set")
+    _require_scratch_database(url)
 
-    engine = create_engine(url, pool_pre_ping=True)
-    with engine.connect() as conn:
-        conn.execute(text("SELECT 1"))
+    schema = f"s1_{uuid.uuid4().hex}"
+    admin = create_engine(url)
+    with admin.begin() as conn:
+        conn.execute(text(f"CREATE SCHEMA {schema}"))
+    engine = create_engine(
+        url, connect_args={"options": f"-csearch_path={schema} -ctimezone=UTC"}
+    )
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+        admin.dispose()
 
+
+def _assert_import_id_fk_sets_null(engine) -> None:
+    fks = [
+        fk
+        for fk in inspect(engine).get_foreign_keys("transactions")
+        if fk["constrained_columns"] == ["import_id"]
+    ]
+    assert len(fks) == 1
+    assert fks[0]["name"] == "transactions_import_id_fkey"
+    assert fks[0]["referred_table"] == "account_imports"
+    assert fks[0]["options"].get("ondelete") == "SET NULL"
+
+
+def test_postgres_startup_upgrades_old_schema(pg_engine, monkeypatch):
+    import app.main as main
+
+    _apply_old_core_schema(pg_engine)
+    monkeypatch.setattr(main, "engine", pg_engine)
+
+    for _ in range(2):  # the second startup must be a no-op
+        with TestClient(main.app):
+            pass
+
+        inspector = inspect(pg_engine)
+        tx_cols = {c["name"]: c for c in inspector.get_columns("transactions")}
+        asset_cols = {c["name"]: c for c in inspector.get_columns("assets")}
+        assert tx_cols["source"]["nullable"] is False
+        assert "external_id" in tx_cols
+        assert "last_price" in asset_cols
+        assert asset_cols["last_price_at"]["type"].timezone is True
+        assert _unique_account_external(pg_engine)
+        _assert_import_id_fk_sets_null(pg_engine)
+        with pg_engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT id, quantity, price_per_unit, source, import_id "
+                    "FROM transactions"
+                )
+            ).all()
+            assets = conn.execute(
+                text("SELECT id, quantity, current_value FROM assets")
+            ).all()
+        assert rows == [("tx-voo", 2.0, 505.0, "manual", None)]
+        assert assets == [("asset-voo", 2.0, 1010.0)]
+
+
+def test_postgres_deletes_after_upgrade_with_sync_links(pg_engine, monkeypatch):
+    import app.main as main
+    from app.database import get_db
+    from app.dependencies import get_current_user
+    from app.models.account_import import AccountImport
+    from app.models.recurring_buy_occurrence import RecurringBuyOccurrence
+    from app.models.transaction import Transaction
+    from app.models.user import User
+
+    _apply_old_core_schema(pg_engine)
+    monkeypatch.setattr(main, "engine", pg_engine)
+    with sessionmaker(bind=pg_engine)() as db, TestClient(main.app) as client:
+        user = db.get(User, "user-1")
+        monkeypatch.setitem(main.app.dependency_overrides, get_db, lambda: db)
+        monkeypatch.setitem(
+            main.app.dependency_overrides, get_current_user, lambda: user
+        )
+        account, estimate = _seed_linked_occurrence(db, user.id)
+        linked = Transaction(
+            user_id=user.id,
+            asset_id=estimate.asset_id,
+            account_id=account.id,
+            transaction_type="buy",
+            quantity=1.0,
+            price_per_unit=500.0,
+            source="import",
+            import_id=estimate.import_id,
+        )
+        db.add(linked)
+        db.commit()
+
+        deleted_tx = client.delete(f"/api/v1/transactions/{estimate.id}")
+        assert deleted_tx.status_code == 204
+        db.expire_all()
+        assert db.query(RecurringBuyOccurrence).one().transaction_id is None
+
+        deleted_account = client.delete(f"/api/v1/accounts/{account.id}")
+        assert deleted_account.status_code == 204
+        db.expire_all()
+        assert db.query(AccountImport).count() == 0
+        assert [tx.id for tx in db.query(Transaction)] == ["tx-voo"]
+
+
+def test_postgres_adds_missing_fk_to_existing_import_id(pg_engine):
+    from app.database import Base
     from app.migrations import apply_migrations
 
-    schema = "s1_scratch"
-    with engine.begin() as conn:
-        conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        conn.execute(text(f"CREATE SCHEMA {schema}"))
-        conn.execute(text(f"SET search_path TO {schema}"))
-        conn.execute(
-            text(
-                "CREATE TABLE assets ("
-                "id VARCHAR PRIMARY KEY, user_id VARCHAR NOT NULL, "
-                "name VARCHAR NOT NULL, symbol VARCHAR, category VARCHAR NOT NULL, "
-                "quantity FLOAT, current_value FLOAT, last_updated TIMESTAMP)"
-            )
-        )
-    apply_migrations(engine)
-    with engine.connect() as conn:
-        conn.execute(text(f"SET search_path TO {schema}"))
-        data_type = conn.execute(
-            text(
-                "SELECT data_type FROM information_schema.columns "
-                "WHERE table_schema = 's1_scratch' AND table_name = 'assets' "
-                "AND column_name = 'last_price_at'"
-            )
-        ).scalar()
-        conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
-    assert data_type == "timestamp with time zone"
+    _apply_old_core_schema(pg_engine)
+    with pg_engine.begin() as conn:
+        conn.execute(text("ALTER TABLE transactions ADD COLUMN import_id VARCHAR"))
+    Base.metadata.create_all(bind=pg_engine)
+
+    apply_migrations(pg_engine)
+    _assert_import_id_fk_sets_null(pg_engine)
 
 
 def test_model_last_price_at_is_timezone_aware():
