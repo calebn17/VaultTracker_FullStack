@@ -37,7 +37,13 @@ async def get_api_tokens(
     db: Session = Depends(get_db),
 ):
     """List the current user's tokens. Plaintext is never included."""
-    return list_api_tokens(db, current_user)
+    # coerce_json_response returns a JSONResponse, so FastAPI never applies
+    # response_model. Convert ORM rows here so token_hash and user_id stay off
+    # the wire.
+    return [
+        ApiTokenResponse.model_validate(row)
+        for row in list_api_tokens(db, current_user)
+    ]
 
 
 @router.post("", response_model=ApiTokenCreated, status_code=status.HTTP_201_CREATED)
