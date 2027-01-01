@@ -176,7 +176,7 @@ jobs:
       - name: Run Postgres upgrade tests
         working-directory: VaultTrackerAPI
         env:
-          VT_S1_POSTGRES_URL: postgresql://postgres:scratch@localhost:5432/vt_scratch
+          VT_S1_POSTGRES_URL: postgresql+psycopg2://postgres:scratch@localhost:5432/vt_scratch
         run: python -m pytest tests/test_s1_review.py -v
 
   test-ios:

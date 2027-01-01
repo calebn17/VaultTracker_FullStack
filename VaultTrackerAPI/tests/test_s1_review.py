@@ -633,6 +633,14 @@ def _require_scratch_database(url: str) -> None:
         )
 
 
+def _psycopg2_url(url: str) -> str:
+    """Use psycopg2; SQLAlchemy maps postgresql:// to psycopg v3."""
+    parsed = make_url(url)
+    if parsed.get_backend_name() == "postgresql":
+        parsed = parsed.set(drivername="postgresql+psycopg2")
+    return parsed.render_as_string(hide_password=False)
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -646,6 +654,11 @@ def test_scratch_guard_rejects_real_databases(url):
         _require_scratch_database(url)
 
 
+def test_postgres_url_uses_installed_psycopg2_driver():
+    rewritten = _psycopg2_url("postgresql://u:p@host/vt_scratch")
+    assert make_url(rewritten).drivername == "postgresql+psycopg2"
+
+
 @pytest.fixture
 def pg_engine():
     """Engine bound to a throwaway schema; connection errors fail the test."""
@@ -653,6 +666,7 @@ def pg_engine():
     if not url:
         pytest.skip("VT_S1_POSTGRES_URL is not set")
     _require_scratch_database(url)
+    url = _psycopg2_url(url)
 
     schema = f"s1_{uuid.uuid4().hex}"
     admin = create_engine(url)
