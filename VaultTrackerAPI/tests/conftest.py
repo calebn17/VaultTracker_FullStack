@@ -27,11 +27,20 @@ _test_session_local = sessionmaker(autocommit=False, autoflush=False, bind=_test
 db.engine = _test_engine
 db.SessionLocal = _test_session_local
 
+from app.config import settings  # noqa: E402
 from app.dependencies import get_current_user  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.user import User  # noqa: E402
-from app.rate_limit import reset_rate_limit_storage  # noqa: E402
+from app.rate_limit import (  # noqa: E402
+    limiter,
+    rate_limit_read,
+    reset_rate_limit_storage,
+)
 from app.services.cache_service import cache  # noqa: E402
+
+# Stand-in for S4/S5 token endpoints. Production sync/import routes land later.
+S2_AGENT_PROBE_PATH = "/api/v1/s2-agent-probe"
+_s2_probe_mounted = False
 
 
 def _clear_caches() -> None:
@@ -123,6 +132,68 @@ def client(db_session, test_user):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = override_get_current_user
+
+    from fastapi.testclient import TestClient
+
+    with TestClient(app) as c:
+        yield c
+
+    app.dependency_overrides.clear()
+
+
+def _mount_s2_agent_probe() -> None:
+    """Mount a test-only route that accepts `get_agent_or_user`."""
+    global _s2_probe_mounted
+    if _s2_probe_mounted:
+        return
+
+    from fastapi import Depends
+    from starlette.requests import Request
+
+    from app.dependencies import get_agent_or_user
+
+    @app.get(S2_AGENT_PROBE_PATH)
+    @limiter.limit(rate_limit_read)
+    async def s2_agent_probe(
+        request: Request,  # noqa: ARG001 — SlowAPI reads the request
+        current_user: User = Depends(get_agent_or_user),
+    ):
+        return {
+            "user_id": current_user.id,
+            "firebase_id": current_user.firebase_id,
+        }
+
+    _s2_probe_mounted = True
+
+
+@pytest.fixture
+def raw_client(db_session, monkeypatch: pytest.MonkeyPatch):
+    """TestClient that runs real auth (no `get_current_user` override)."""
+    monkeypatch.setattr(settings, "debug_auth_enabled", True)
+
+    def override_get_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    from fastapi.testclient import TestClient
+
+    with TestClient(app) as c:
+        yield c
+
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def agent_client(db_session, monkeypatch: pytest.MonkeyPatch):
+    """Real-auth client with the S2 test-only agent probe mounted."""
+    _mount_s2_agent_probe()
+    monkeypatch.setattr(settings, "debug_auth_enabled", True)
+
+    def override_get_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_get_db
 
     from fastapi.testclient import TestClient
 
