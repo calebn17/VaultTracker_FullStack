@@ -48,3 +48,12 @@ class User(Base):
         back_populates="user",
         cascade="all, delete-orphan",
     )
+    recurring_buys = relationship(
+        "RecurringBuy", back_populates="user", cascade="all, delete-orphan"
+    )
+    account_imports = relationship(
+        "AccountImport", back_populates="user", cascade="all, delete-orphan"
+    )
+    api_tokens = relationship(
+        "ApiToken", back_populates="user", cascade="all, delete-orphan"
+    )

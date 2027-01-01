@@ -30,9 +30,13 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models.account import Account
+from app.models.account_import import AccountImport
+from app.models.api_token import ApiToken
 from app.models.asset import Asset
 from app.models.fire_profile import FIREProfile
 from app.models.networth_snapshot import NetWorthSnapshot
+from app.models.recurring_buy import RecurringBuy
+from app.models.recurring_buy_occurrence import RecurringBuyOccurrence
 from app.models.transaction import Transaction
 from app.models.user import User
 from app.schemas.transaction import SmartTransactionCreate
@@ -71,7 +75,20 @@ def ensure_demo_fire_profile(db: Session, user_id: str) -> None:
 
 def clear_user_financial_data(db: Session, user_id: str) -> None:
     """Mirror DELETE /api/v1/users/me/data."""
+    buy_ids = [
+        row.id
+        for row in db.query(RecurringBuy.id)
+        .filter(RecurringBuy.user_id == user_id)
+        .all()
+    ]
+    if buy_ids:
+        db.query(RecurringBuyOccurrence).filter(
+            RecurringBuyOccurrence.recurring_buy_id.in_(buy_ids)
+        ).delete(synchronize_session=False)
     db.query(Transaction).filter(Transaction.user_id == user_id).delete()
+    db.query(AccountImport).filter(AccountImport.user_id == user_id).delete()
+    db.query(RecurringBuy).filter(RecurringBuy.user_id == user_id).delete()
+    db.query(ApiToken).filter(ApiToken.user_id == user_id).delete()
     db.query(NetWorthSnapshot).filter(NetWorthSnapshot.user_id == user_id).delete()
     db.query(Asset).filter(Asset.user_id == user_id).delete()
     db.query(Account).filter(Account.user_id == user_id).delete()

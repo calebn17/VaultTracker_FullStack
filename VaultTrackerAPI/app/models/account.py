@@ -32,3 +32,9 @@ class Account(Base):
     transactions = relationship(
         "Transaction", back_populates="account", cascade="all, delete-orphan"
     )
+    recurring_buys = relationship(
+        "RecurringBuy", back_populates="account", cascade="all, delete-orphan"
+    )
+    account_imports = relationship(
+        "AccountImport", back_populates="account", cascade="all, delete-orphan"
+    )

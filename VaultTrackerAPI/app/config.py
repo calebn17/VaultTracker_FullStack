@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     # Set DEBUG_AUTH_ENABLED=true in .env to allow the iOS debug bypass token.
     # Must be False in staging/production.
     debug_auth_enabled: bool = False
+    # Optional YYYY-MM-DD. Honored by app.clock.today only when debug_auth_enabled.
+    vt_fake_today: str = ""
     # Comma-separated browser origins for CORS (web app + /docs “Try it out”).
     # Native iOS URLSession does not send Origin.
     allowed_origins: str = (

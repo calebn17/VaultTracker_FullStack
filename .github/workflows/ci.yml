@@ -147,6 +147,38 @@ jobs:
         working-directory: VaultTrackerAPI
         run: python -m pytest tests/ -v
 
+  # Service containers need a Linux runner, so this is separate from test-api.
+  test-api-postgres:
+    needs: [changes, lint-api]
+    if: always() && needs.changes.outputs.api == 'true' && needs.lint-api.result == 'success'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: vt_scratch
+          POSTGRES_PASSWORD: scratch
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d vt_scratch"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        working-directory: VaultTrackerAPI
+        run: pip install -r requirements.txt
+      - name: Run Postgres upgrade tests
+        working-directory: VaultTrackerAPI
+        env:
+          VT_S1_POSTGRES_URL: postgresql+psycopg2://postgres:scratch@localhost:5432/vt_scratch
+        run: python -m pytest tests/test_s1_review.py -v
+
   test-ios:
     needs: [changes, lint-ios]
     if: always() && needs.changes.outputs.ios == 'true' && needs.lint-ios.result == 'success'
