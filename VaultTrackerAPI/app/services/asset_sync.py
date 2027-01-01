@@ -118,9 +118,36 @@ def maybe_update_last_price(
     current_at = asset.last_price_at
     if current_at is not None and current_at.tzinfo is None:
         current_at = current_at.replace(tzinfo=timezone.utc)
+    elif current_at is not None:
+        current_at = current_at.astimezone(timezone.utc)
     if asset.last_price is None or current_at is None or when >= current_at:
         asset.last_price = price
         asset.last_price_at = when
+
+
+def newest_trade_price(db: Session, asset: Asset) -> tuple[float, datetime] | None:
+    """Return the newest remaining trade price for an asset, if any."""
+    rows = db.query(Transaction).filter(Transaction.asset_id == asset.id).all()
+    newest: Transaction | None = None
+    newest_at: datetime | None = None
+    for row in rows:
+        when = _as_utc(row.date)
+        if newest_at is None or when >= newest_at:
+            newest = row
+            newest_at = when
+    if newest is None or newest_at is None:
+        return None
+    return newest.price_per_unit, newest_at
+
+
+def sync_last_price_from_ledger(db: Session, asset: Asset) -> None:
+    """Fill an empty last_price from the newest trade; never move it backwards."""
+    newest = newest_trade_price(db, asset)
+    if newest is None:
+        return
+    price, when = newest
+    if asset.last_price is None or asset.last_price_at is None:
+        maybe_update_last_price(asset, price, when)
 
 
 def mark_price_for(asset: Asset, fallback: float) -> float:
@@ -152,6 +179,8 @@ def recompute_asset_from_transactions(db: Session, asset: Asset) -> None:
             latest_at = when
             if asset.last_price is None:
                 latest_price = row.price_per_unit
+    if asset.last_price is None and latest_price is not None and latest_at is not None:
+        maybe_update_last_price(asset, latest_price, latest_at)
     asset.quantity = quantity
     fallback = latest_price if latest_price is not None else 0.0
     revalue_asset(asset, fallback)
@@ -188,6 +217,9 @@ def update_asset_from_transaction(
     else:
         asset.quantity -= quantity
 
+    if asset.last_price is None:
+        db.flush()
+        sync_last_price_from_ledger(db, asset)
     maybe_update_last_price(asset, price_per_unit, priced_at)
     revalue_asset(asset, price_per_unit)
 

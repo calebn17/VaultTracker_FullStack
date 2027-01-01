@@ -358,15 +358,16 @@ async def delete_transaction(
     account_id = transaction.account_id
     deleted_at = transaction.date
     db.delete(transaction)
+    db.flush()
+    on_manual_write(db, current_user, [account_id], [deleted_at])
     if asset:
-        db.flush()
         remaining = (
             db.query(Transaction).filter(Transaction.asset_id == asset.id).count()
         )
         if remaining == 0:
             db.delete(asset)
-    db.flush()
-    on_manual_write(db, current_user, [account_id], [deleted_at])
+        else:
+            db.refresh(asset)
 
     # Capture fields before the session expunges the deleted object.
     tx_date = deleted_at

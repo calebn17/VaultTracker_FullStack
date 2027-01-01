@@ -22,7 +22,10 @@ from app.models.asset import Asset
 from app.models.recurring_buy_occurrence import RecurringBuyOccurrence
 from app.models.transaction import Transaction
 from app.models.user import User
-from app.services.asset_sync import recompute_asset_from_transactions
+from app.services.asset_sync import (
+    newest_trade_price,
+    recompute_asset_from_transactions,
+)
 from app.services.positions import (
     QTY_EPS,
     account_positions,
@@ -52,6 +55,7 @@ def apply_statement(
     payload: dict,
 ) -> ReconcileResult:
     as_of = utc_calendar_date(payload["as_of"])
+    touched = _account_asset_ids(db, account.id)
     import_row = _persist_import(db, user, account, payload, kind="statement")
     removed = _delete_estimates(
         db,
@@ -64,9 +68,9 @@ def apply_statement(
     )
     _store_resolved_positions(db, user, payload)
     replay_checkpoints(db, user, account)
-    _recompute_account_assets(db, user.id, account.id)
+    _recompute_assets(db, user.id, touched | _account_asset_ids(db, account.id))
     db.flush()
-    return _result(
+    result = _result(
         db,
         account.id,
         estimates_removed=removed,
@@ -74,6 +78,8 @@ def apply_statement(
         import_id=import_row.id,
         as_of=as_of,
     )
+    result.warnings.extend(_duplicate_position_warnings(payload))
+    return result
 
 
 def apply_activity(
@@ -84,6 +90,7 @@ def apply_activity(
 ) -> ReconcileResult:
     as_of = utc_calendar_date(payload["as_of"])
     period_start = utc_calendar_date(payload["period_start"])
+    touched = _account_asset_ids(db, account.id)
     import_row = _persist_import(db, user, account, payload, kind="activity")
     removed = _delete_estimates(
         db,
@@ -95,7 +102,7 @@ def apply_activity(
         db, user, account, payload.get("transactions") or [], import_row.id
     )
     replay_checkpoints(db, user, account, from_date=period_start)
-    _recompute_account_assets(db, user.id, account.id)
+    _recompute_assets(db, user.id, touched | _account_asset_ids(db, account.id))
     db.flush()
     return _result(
         db,
@@ -131,8 +138,9 @@ def on_manual_write(
         if account is None:
             continue
         if _checkpoint_covers(db, account.id, earliest):
+            touched = _account_asset_ids(db, account.id) | _user_asset_ids(db, user.id)
             replay_checkpoints(db, user, account, from_date=earliest)
-            _recompute_account_assets(db, user.id, account.id)
+            _recompute_assets(db, user.id, touched | _account_asset_ids(db, account.id))
             rebuilt = True
     if rebuilt:
         db.flush()
@@ -184,7 +192,7 @@ def _statement_imports(db: Session, account_id: str) -> list[AccountImport]:
     epoch = datetime.min.replace(tzinfo=timezone.utc)
     ordered = sorted(
         rows,
-        key=lambda item: (item.as_of, item.created_at or epoch),
+        key=lambda item: (item.as_of, _as_utc(item.created_at) or epoch),
     )
     for row in ordered:
         latest_by_date[row.as_of] = row
@@ -375,7 +383,11 @@ def _apply_checkpoint_adjustments(
             category=item["category"],
         )
         price = float(item.get("price") or 1.0)
-        targets[asset.id] = (asset, float(item["quantity"]), price)
+        quantity = float(item["quantity"])
+        if asset.id in targets:
+            _, held_qty, _ = targets[asset.id]
+            quantity += held_qty
+        targets[asset.id] = (asset, quantity, price)
         _maybe_set_statement_price(asset, price, when)
 
     current = {
@@ -388,7 +400,7 @@ def _apply_checkpoint_adjustments(
         else:
             asset = db.query(Asset).filter(Asset.id == asset_id).one()
             target_qty = 0.0
-            price = asset.last_price or 1.0
+            price = _adjustment_price(db, asset, None)
         held = current[asset_id].quantity if asset_id in current else 0.0
         delta = target_qty - held
         if abs(delta) <= QTY_EPS:
@@ -439,22 +451,61 @@ def resolve_asset(
     return asset
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def _maybe_set_statement_price(asset: Asset, price: float, priced_at: datetime) -> None:
-    """Statement prices fill a missing last_price and never replace a live one."""
+    """Apply a statement price when it is the newest known quote."""
     if price <= 0:
         return
-    if asset.last_price is None:
+    current_at = _as_utc(asset.last_price_at)
+    stamp = _as_utc(priced_at)
+    now = datetime.now(timezone.utc)
+    # A live refresh is stamped at wall-clock now. Keep it ahead of statement
+    # prices even when the statement date is later than that clock.
+    if (
+        asset.last_price is not None
+        and current_at is not None
+        and abs((current_at - now).total_seconds()) <= 300
+    ):
+        return
+    if asset.last_price is None or current_at is None or stamp >= current_at:
         asset.last_price = price
-        asset.last_price_at = priced_at
+        asset.last_price_at = stamp
 
 
-def _recompute_account_assets(db: Session, user_id: str, account_id: str) -> None:
-    asset_ids = {
+def _adjustment_price(
+    db: Session, asset: Asset, statement_price: float | None
+) -> float:
+    if statement_price is not None and statement_price > 0:
+        return statement_price
+    if asset.last_price is not None and asset.last_price > 0:
+        return asset.last_price
+    newest = newest_trade_price(db, asset)
+    if newest is not None and newest[0] > 0:
+        return newest[0]
+    return 1.0
+
+
+def _account_asset_ids(db: Session, account_id: str) -> set[str]:
+    return {
         row.asset_id
         for row in db.query(Transaction)
         .filter(Transaction.account_id == account_id)
         .all()
     }
+
+
+def _user_asset_ids(db: Session, user_id: str) -> set[str]:
+    return {row.id for row in db.query(Asset).filter(Asset.user_id == user_id).all()}
+
+
+def _recompute_assets(db: Session, user_id: str, asset_ids: set[str]) -> None:
     if not asset_ids:
         return
     assets = (
@@ -462,6 +513,23 @@ def _recompute_account_assets(db: Session, user_id: str, account_id: str) -> Non
     )
     for asset in assets:
         recompute_asset_from_transactions(db, asset)
+
+
+def _duplicate_position_warnings(payload: dict) -> list[str]:
+    seen: dict[tuple[str, str, str], int] = {}
+    warnings: list[str] = []
+    for item in payload.get("positions") or []:
+        key = (
+            str(item.get("category") or ""),
+            str(item.get("symbol") or ""),
+            str(item.get("name") or ""),
+        )
+        seen[key] = seen.get(key, 0) + 1
+    for key, count in seen.items():
+        if count > 1:
+            label = key[1] or key[2] or key[0]
+            warnings.append(f"summed {count} statement lines for {label}")
+    return warnings
 
 
 def _result(
