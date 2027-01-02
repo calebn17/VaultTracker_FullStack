@@ -30,6 +30,17 @@ class SmartUpdateMissingLinkedAssetError(Exception):
     """
 
 
+class AdjustmentNotEditableError(Exception):
+    """
+    Adjustments are rebuilt from statements, so a direct edit cannot last.
+    """
+
+
+def ensure_editable(tx: Transaction) -> None:
+    if tx.source == "adjustment":
+        raise AdjustmentNotEditableError()
+
+
 def _resolve_account_and_asset(
     db: Session,
     user: User,
@@ -145,6 +156,7 @@ class TransactionService:
         )
         if not tx:
             return None
+        ensure_editable(tx)
 
         old_asset = db.query(Asset).filter(Asset.id == tx.asset_id).first()
         if not old_asset:

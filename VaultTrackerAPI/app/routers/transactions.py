@@ -44,11 +44,27 @@ from app.services.asset_sync import (
 from app.services.cache_service import invalidate_portfolio_caches
 from app.services.reconcile import on_manual_write
 from app.services.transaction_service import (
+    AdjustmentNotEditableError,
     SmartUpdateMissingLinkedAssetError,
     TransactionService,
+    ensure_editable,
 )
 
 router = APIRouter(prefix="/transactions", tags=["Transactions"])
+
+
+def _adjustment_conflict() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Adjustments come from a statement and cannot be edited or deleted",
+    )
+
+
+def _reject_adjustment(transaction: Transaction) -> None:
+    try:
+        ensure_editable(transaction)
+    except AdjustmentNotEditableError:
+        raise _adjustment_conflict() from None
 
 
 def _to_enriched(t: Transaction) -> EnrichedTransactionResponse:
@@ -244,6 +260,8 @@ async def update_smart_transaction(
             status_code=status.HTTP_409_CONFLICT,
             detail="Transaction references a missing asset",
         ) from None
+    except AdjustmentNotEditableError:
+        raise _adjustment_conflict() from None
     if not tx:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -277,6 +295,8 @@ async def update_transaction(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Transaction not found",
         )
+
+    _reject_adjustment(transaction)
 
     asset = db.query(Asset).filter(Asset.id == transaction.asset_id).first()
     if not asset:
@@ -343,6 +363,8 @@ async def delete_transaction(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Transaction not found",
         )
+
+    _reject_adjustment(transaction)
 
     asset = db.query(Asset).filter(Asset.id == transaction.asset_id).first()
     if asset:

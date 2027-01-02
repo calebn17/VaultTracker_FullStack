@@ -131,17 +131,3 @@ def account_positions(
         )
     positions.sort(key=lambda pos: (pos.category, pos.symbol or "", pos.name))
     return positions
-
-
-def position_quantity(
-    db: Session,
-    account_id: str,
-    asset_id: str,
-    *,
-    as_of: date | str | None = None,
-) -> float:
-    total = 0.0
-    for row in account_transactions(db, account_id, as_of=as_of):
-        if row.asset_id == asset_id:
-            total += signed_quantity(row.transaction_type, row.quantity)
-    return total

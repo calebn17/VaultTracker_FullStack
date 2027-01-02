@@ -6,7 +6,8 @@ Routers and TransactionService both use these so mark-to-market and snapshot
 rules stay in one place.
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from math import isclose
 
 from sqlalchemy.orm import Session
 
@@ -15,6 +16,7 @@ from app.models.household_membership import HouseholdMembership
 from app.models.household_networth_snapshot import HouseholdNetWorthSnapshot
 from app.models.networth_snapshot import NetWorthSnapshot
 from app.models.transaction import Transaction
+from app.services.positions import as_of_timestamp, utc_calendar_date
 
 
 def _household_total_net_worth(db: Session, household_id: str) -> float:
@@ -106,32 +108,83 @@ def _as_utc(when: datetime | None) -> datetime:
     return when.astimezone(timezone.utc)
 
 
+def price_rank(when: datetime) -> tuple:
+    """
+    Order price observations by UTC day, then statements before trades and quotes.
+
+    A statement is stamped at the last second of its date, but any trade or quote
+    from that date beats it, whichever was recorded first.
+    """
+    day = when.date()
+    return day, when != as_of_timestamp(day), when
+
+
+def _trade_time(when: datetime | None) -> datetime:
+    """
+    UTC time of a trade or quote, kept off the stamp reserved for statements.
+
+    Date-only imports land on that stamp, so they move just before it.
+    """
+    when = _as_utc(when)
+    if when == as_of_timestamp(when.date()):
+        when -= timedelta(microseconds=1)
+    return when
+
+
 def maybe_update_last_price(
     asset: Asset,
     price: float,
     priced_at: datetime | None = None,
+    *,
+    from_statement: bool = False,
 ) -> None:
-    """Keep last_price at the newest known quote or trade."""
+    """
+    Keep last_price at the newest known quote, trade, or statement price.
+
+    A statement price must be dated `as_of_timestamp(as_of)`.
+    """
     if price is None or price <= 0:
         return
-    when = _as_utc(priced_at)
-    current_at = asset.last_price_at
-    if current_at is not None and current_at.tzinfo is None:
-        current_at = current_at.replace(tzinfo=timezone.utc)
-    elif current_at is not None:
-        current_at = current_at.astimezone(timezone.utc)
-    if asset.last_price is None or current_at is None or when >= current_at:
+    when = _as_utc(priced_at) if from_statement else _trade_time(priced_at)
+    if (
+        asset.last_price is None
+        or asset.last_price_at is None
+        or price_rank(when) >= price_rank(_as_utc(asset.last_price_at))
+    ):
         asset.last_price = price
         asset.last_price_at = when
 
 
-def newest_trade_price(db: Session, asset: Asset) -> tuple[float, datetime] | None:
-    """Return the newest remaining trade price for an asset, if any."""
-    rows = db.query(Transaction).filter(Transaction.asset_id == asset.id).all()
+def newest_trade_price(
+    db: Session,
+    asset: Asset,
+    *,
+    as_of: date | None = None,
+    matching: float | None = None,
+) -> tuple[float, datetime] | None:
+    """
+    Return the newest remaining trade price for an asset, if any, optionally
+    ignoring trades after `as_of` or at a price other than `matching`.
+
+    Adjustments are skipped: their price is derived, not observed.
+    """
+    rows = (
+        db.query(Transaction)
+        .filter(
+            Transaction.asset_id == asset.id,
+            Transaction.source != "adjustment",
+            Transaction.price_per_unit > 0,
+        )
+        .all()
+    )
     newest: Transaction | None = None
     newest_at: datetime | None = None
     for row in rows:
-        when = _as_utc(row.date)
+        if as_of is not None and utc_calendar_date(row.date) > as_of:
+            continue
+        if matching is not None and not isclose(row.price_per_unit, matching):
+            continue
+        when = _trade_time(row.date)
         if newest_at is None or when >= newest_at:
             newest = row
             newest_at = when
@@ -140,14 +193,30 @@ def newest_trade_price(db: Session, asset: Asset) -> tuple[float, datetime] | No
     return newest.price_per_unit, newest_at
 
 
-def sync_last_price_from_ledger(db: Session, asset: Asset) -> None:
-    """Fill an empty last_price from the newest trade; never move it backwards."""
-    newest = newest_trade_price(db, asset)
-    if newest is None:
+def fill_missing_last_price(db: Session, asset: Asset) -> None:
+    """
+    Give an asset valued before last_price existed its known price and date.
+
+    Call this before changing quantity or value, or storing another price. The
+    value per unit is dated by the trade that set it. If no trade has that
+    price, it came from a quote, dated by the asset's last update. An asset with
+    no value falls back to its newest trade.
+    """
+    if asset.last_price is not None:
         return
-    price, when = newest
-    if asset.last_price is None or asset.last_price_at is None:
-        maybe_update_last_price(asset, price, when)
+    unit_value = _unit_value(asset)
+    if unit_value > 0:
+        trade = newest_trade_price(db, asset, matching=unit_value)
+        when = trade[1] if trade else asset.last_updated
+        maybe_update_last_price(asset, unit_value, when)
+        return
+    newest = newest_trade_price(db, asset)
+    if newest is not None:
+        maybe_update_last_price(asset, *newest)
+
+
+def _unit_value(asset: Asset) -> float:
+    return (asset.current_value or 0.0) / asset.quantity if asset.quantity else 0.0
 
 
 def mark_price_for(asset: Asset, fallback: float) -> float:
@@ -163,27 +232,16 @@ def revalue_asset(asset: Asset, fallback_price: float) -> None:
     asset.last_updated = datetime.now(timezone.utc)
 
 
-def recompute_asset_from_transactions(db: Session, asset: Asset) -> None:
-    """Set quantity from the transaction ledger and revalue at the newest price."""
-    rows = db.query(Transaction).filter(Transaction.asset_id == asset.id).all()
-    quantity = 0.0
-    latest_price = asset.last_price
-    latest_at: datetime | None = None
-    for row in rows:
-        if row.transaction_type == "buy":
-            quantity += row.quantity
-        else:
-            quantity -= row.quantity
-        when = _as_utc(row.date)
-        if latest_at is None or when >= latest_at:
-            latest_at = when
-            if asset.last_price is None:
-                latest_price = row.price_per_unit
-    if asset.last_price is None and latest_price is not None and latest_at is not None:
-        maybe_update_last_price(asset, latest_price, latest_at)
-    asset.quantity = quantity
-    fallback = latest_price if latest_price is not None else 0.0
-    revalue_asset(asset, fallback)
+def apply_quantity_change(db: Session, asset: Asset, delta: float) -> None:
+    """
+    Move quantity by `delta` and revalue at the newest known price.
+
+    The asset may hold a balance that no transaction explains, so quantity is
+    never rebuilt from the ledger.
+    """
+    fill_missing_last_price(db, asset)
+    asset.quantity = (asset.quantity or 0.0) + delta
+    revalue_asset(asset, 0.0)
 
 
 def update_asset_from_transaction(
@@ -204,6 +262,8 @@ def update_asset_from_transaction(
     A newer write updates last_price; a backdated write revalues at last_price
     when that quote is newer.
     """
+    db.flush()
+    fill_missing_last_price(db, asset)
     if is_reversal:
         if transaction_type == "buy":
             asset.quantity -= quantity
@@ -217,9 +277,6 @@ def update_asset_from_transaction(
     else:
         asset.quantity -= quantity
 
-    if asset.last_price is None:
-        db.flush()
-        sync_last_price_from_ledger(db, asset)
     maybe_update_last_price(asset, price_per_unit, priced_at)
     revalue_asset(asset, price_per_unit)
 

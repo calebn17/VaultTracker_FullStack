@@ -10,6 +10,8 @@ Business logic layer. Routers handle HTTP; services handle everything else.
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `asset_sync.py`          | Shared helpers — mark-to-market valuation and snapshot recording                                                                                 |
 | `transaction_service.py` | Smart transaction creation: resolves account + asset by name, auto-creates if missing                                                            |
+| `positions.py`           | Per-account positions summed from transactions; UTC date helpers and the statement timestamp |
+| `reconcile.py`           | Applies statement and activity imports, replays checkpoints, and rebuilds them after manual writes (`on_manual_write`) |
 | `price_service.py`       | Fetches live prices from CoinGecko (crypto) and Alpha Vantage (stocks/retirement)                                                               |
 | `cache_service.py`       | In-memory TTL cache; replaceable with Redis without changing callers                                                                             |
 | `analytics_service.py`   | `get_analytics(user)` and `get_household_analytics(household_id)` — allocation + performance (same math; household sums across member `user_id`s) |
@@ -22,6 +24,8 @@ Business logic layer. Routers handle HTTP; services handle everything else.
 `update_asset_from_transaction` and `record_networth_snapshot` are called together after every transaction write (create, update, delete). **Both must always be called — never one without the other.**
 
 - `update_asset_from_transaction`: adjusts `asset.quantity`, then sets `asset.current_value = quantity × price_per_unit` (mark-to-market — the latest price revalues the whole position, not just the new units).
+- `last_price` holds the newest known price and wins over an older trade price. On the same UTC day, a trade or quote beats a statement (`maybe_update_last_price`).
+- Reconciling moves `asset.quantity` by the account's net change (`apply_quantity_change`). Never rebuild it from transactions: an asset can hold a starting balance set through `POST /assets`.
 - Pass `is_reversal=True` to undo an existing transaction (used by PUT and DELETE).
 - `record_networth_snapshot`: sums `current_value` across all user assets and writes a new row (per-user chart). If the user is in a household, also upserts `HouseholdNetWorthSnapshot` at the same timestamp for the combined household chart.
 
@@ -52,7 +56,7 @@ The `CRYPTO_MAP` dict maps uppercase ticker → CoinGecko coin ID. Adding a new 
 `TransactionService.smart_create` accepts names instead of UUIDs and resolves them server-side:
 
 1. Find account by `(user_id, account_name)` → create if missing
-2. Find asset by `(user_id, symbol)` for tickered categories, or by `(user_id, name, category)` for cash/real-estate → create if missing
+2. Find asset by `(user_id, symbol, category)` for tickered categories, or by `(user_id, name, category)` for cash/real-estate → create if missing
 3. Write the transaction, call `update_asset_from_transaction` + `record_networth_snapshot`, commit, then `invalidate_portfolio_caches`
 
 `db.flush()` is used (not `db.commit()`) after creating account/asset so their IDs are available before the transaction row is inserted, but everything commits atomically at the end.
