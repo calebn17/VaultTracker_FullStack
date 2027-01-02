@@ -42,12 +42,29 @@ from app.services.asset_sync import (
     update_asset_from_transaction,
 )
 from app.services.cache_service import invalidate_portfolio_caches
+from app.services.reconcile import on_manual_write
 from app.services.transaction_service import (
+    AdjustmentNotEditableError,
     SmartUpdateMissingLinkedAssetError,
     TransactionService,
+    ensure_editable,
 )
 
 router = APIRouter(prefix="/transactions", tags=["Transactions"])
+
+
+def _adjustment_conflict() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Adjustments come from a statement and cannot be edited or deleted",
+    )
+
+
+def _reject_adjustment(transaction: Transaction) -> None:
+    try:
+        ensure_editable(transaction)
+    except AdjustmentNotEditableError:
+        raise _adjustment_conflict() from None
 
 
 def _to_enriched(t: Transaction) -> EnrichedTransactionResponse:
@@ -63,6 +80,7 @@ def _to_enriched(t: Transaction) -> EnrichedTransactionResponse:
         price_per_unit=t.price_per_unit,
         total_value=t.quantity * t.price_per_unit,
         date=t.date,
+        source=t.source or "manual",
         asset=AssetSummary(
             id=a.id,
             name=a.name,
@@ -181,8 +199,11 @@ async def create_transaction(
         transaction.transaction_type,
         transaction.quantity,
         transaction.price_per_unit,
+        priced_at=when,
     )
 
+    db.flush()
+    on_manual_write(db, current_user, [account.id], [when])
     record_networth_snapshot(db, current_user.id, snapshot_at=when)
     db.commit()
     db.refresh(db_transaction)
@@ -239,6 +260,8 @@ async def update_smart_transaction(
             status_code=status.HTTP_409_CONFLICT,
             detail="Transaction references a missing asset",
         ) from None
+    except AdjustmentNotEditableError:
+        raise _adjustment_conflict() from None
     if not tx:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -273,6 +296,8 @@ async def update_transaction(
             detail="Transaction not found",
         )
 
+    _reject_adjustment(transaction)
+
     asset = db.query(Asset).filter(Asset.id == transaction.asset_id).first()
     if not asset:
         raise HTTPException(
@@ -280,6 +305,7 @@ async def update_transaction(
             detail="Transaction references a missing asset",
         )
 
+    old_date = transaction.date
     update_asset_from_transaction(
         db,
         asset,
@@ -299,8 +325,13 @@ async def update_transaction(
         transaction.transaction_type,
         transaction.quantity,
         transaction.price_per_unit,
+        priced_at=transaction.date,
     )
 
+    db.flush()
+    on_manual_write(
+        db, current_user, [transaction.account_id], [old_date, transaction.date]
+    )
     record_networth_snapshot(db, current_user.id, snapshot_at=transaction.date)
     db.commit()
     db.refresh(transaction)
@@ -333,6 +364,8 @@ async def delete_transaction(
             detail="Transaction not found",
         )
 
+    _reject_adjustment(transaction)
+
     asset = db.query(Asset).filter(Asset.id == transaction.asset_id).first()
     if asset:
         update_asset_from_transaction(
@@ -344,44 +377,52 @@ async def delete_transaction(
             is_reversal=True,
         )
 
+    account_id = transaction.account_id
+    deleted_at = transaction.date
     db.delete(transaction)
+    db.flush()
+    rebuilt = on_manual_write(db, current_user, [account_id], [deleted_at])
     if asset:
-        db.flush()
         remaining = (
             db.query(Transaction).filter(Transaction.asset_id == asset.id).count()
         )
         if remaining == 0:
             db.delete(asset)
+        else:
+            db.refresh(asset)
 
-    # Capture fields before the session expunges the deleted object.
-    tx_date = transaction.date
-    tx_type = transaction.transaction_type
-    tx_qty = transaction.quantity
-    tx_price = transaction.price_per_unit
-    if tx_date.tzinfo is None:
-        tx_date = tx_date.replace(tzinfo=timezone.utc)
-    else:
-        tx_date = tx_date.astimezone(timezone.utc)
+    # A checkpoint rebuild restores the statement position, so the deleted row
+    # did not change holdings on or after that date. Past snapshots stay put.
+    if not rebuilt:
+        # Capture fields before the session expunges the deleted object.
+        tx_date = deleted_at
+        tx_type = transaction.transaction_type
+        tx_qty = transaction.quantity
+        tx_price = transaction.price_per_unit
+        if tx_date.tzinfo is None:
+            tx_date = tx_date.replace(tzinfo=timezone.utc)
+        else:
+            tx_date = tx_date.astimezone(timezone.utc)
 
-    # The delta this transaction added to every snapshot on or after its date.
-    # A "buy" of qty@price added qty*price to net worth; reverting removes it.
-    # A "sell" subtracted qty*price; reverting adds it back.
-    delta = tx_qty * tx_price
-    if tx_type == "buy":
-        delta = -delta  # remove the asset's contribution
+        # The delta this transaction added to every snapshot on or after its date.
+        # A "buy" of qty@price added qty*price to net worth; reverting removes it.
+        # A "sell" subtracted qty*price; reverting adds it back.
+        delta = tx_qty * tx_price
+        if tx_type == "buy":
+            delta = -delta  # remove the asset's contribution
 
-    # Adjust all historical snapshots that were recorded on or after the trade
-    # date so the curve shape is preserved with corrected absolute values.
-    affected_snaps = (
-        db.query(NetWorthSnapshot)
-        .filter(
-            NetWorthSnapshot.user_id == current_user.id,
-            NetWorthSnapshot.date >= tx_date,
+        # Adjust all historical snapshots that were recorded on or after the trade
+        # date so the curve shape is preserved with corrected absolute values.
+        affected_snaps = (
+            db.query(NetWorthSnapshot)
+            .filter(
+                NetWorthSnapshot.user_id == current_user.id,
+                NetWorthSnapshot.date >= tx_date,
+            )
+            .all()
         )
-        .all()
-    )
-    for snap in affected_snaps:
-        snap.value = max(0.0, snap.value + delta)
+        for snap in affected_snaps:
+            snap.value = max(0.0, snap.value + delta)
 
     record_networth_snapshot(db, current_user.id)
     db.commit()

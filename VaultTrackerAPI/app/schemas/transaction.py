@@ -65,6 +65,7 @@ class TransactionResponse(TransactionBase):
     id: str
     user_id: str
     date: datetime
+    source: str = "manual"
 
     class Config:
         from_attributes = True
@@ -119,6 +120,7 @@ class EnrichedTransactionResponse(BaseModel):
     price_per_unit: float
     total_value: float
     date: datetime
+    source: str = "manual"
     asset: AssetSummary
     account: AccountSummary
 

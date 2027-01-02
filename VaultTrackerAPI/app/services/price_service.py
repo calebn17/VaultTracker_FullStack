@@ -117,8 +117,11 @@ class PriceService:
 
                 if new_price is not None:
                     old_value = asset.current_value or 0.0
+                    quoted_at = datetime.now(timezone.utc)
+                    asset.last_price = new_price
+                    asset.last_price_at = quoted_at
                     asset.current_value = (asset.quantity or 0.0) * new_price
-                    asset.last_updated = datetime.now(timezone.utc)
+                    asset.last_updated = quoted_at
                     updated.append(
                         {
                             "asset_id": asset.id,

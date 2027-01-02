@@ -20,6 +20,7 @@ from app.services.asset_sync import (
     update_asset_from_transaction,
 )
 from app.services.cache_service import invalidate_portfolio_caches
+from app.services.reconcile import on_manual_write
 
 
 class SmartUpdateMissingLinkedAssetError(Exception):
@@ -27,6 +28,17 @@ class SmartUpdateMissingLinkedAssetError(Exception):
     Transaction row exists but its asset_id does not resolve — cannot reverse
     prior effect.
     """
+
+
+class AdjustmentNotEditableError(Exception):
+    """
+    Adjustments are rebuilt from statements, so a direct edit cannot last.
+    """
+
+
+def ensure_editable(tx: Transaction) -> None:
+    if tx.source == "adjustment":
+        raise AdjustmentNotEditableError()
 
 
 def _resolve_account_and_asset(
@@ -56,7 +68,11 @@ def _resolve_account_and_asset(
     if data.category in ("crypto", "stocks", "retirement") and data.symbol:
         asset = (
             db.query(Asset)
-            .filter(Asset.user_id == user.id, Asset.symbol == data.symbol)
+            .filter(
+                Asset.user_id == user.id,
+                Asset.symbol == data.symbol,
+                Asset.category == data.category,
+            )
             .first()
         )
     else:
@@ -111,7 +127,10 @@ class TransactionService:
             data.transaction_type,
             data.quantity,
             data.price_per_unit,
+            priced_at=when,
         )
+        db.flush()
+        on_manual_write(db, user, [account.id], [when])
         record_networth_snapshot(db, user.id, snapshot_at=when)
         db.commit()
         db.refresh(transaction)
@@ -137,10 +156,14 @@ class TransactionService:
         )
         if not tx:
             return None
+        ensure_editable(tx)
 
         old_asset = db.query(Asset).filter(Asset.id == tx.asset_id).first()
         if not old_asset:
             raise SmartUpdateMissingLinkedAssetError()
+
+        old_account_id = tx.account_id
+        old_when = tx.date
 
         update_asset_from_transaction(
             db,
@@ -167,7 +190,10 @@ class TransactionService:
             data.transaction_type,
             data.quantity,
             data.price_per_unit,
+            priced_at=when,
         )
+        db.flush()
+        on_manual_write(db, user, [old_account_id, account.id], [old_when, when])
         record_networth_snapshot(db, user.id, snapshot_at=when)
         db.commit()
         db.refresh(tx)
